@@ -235,13 +235,13 @@ function pollIssue(v, now) {
   if (v.fetching || now - (v.polledAt || 0) < 10000) return;
   v.fetching = true; v.polledAt = now;
   const screen = v.screen;
-  bridge.pending(v.pane).catch(() => null).then((info) => {
+  bridge.pending(v.pane).then((info) => {
     v.fetching = false;
     v.wait = info;
     // 読んでいる間に画面の確認が変わったら、古い内容は捨てて読み直す
     if (v.screen !== screen) { v.polledAt = 0; return; }
     if (JSON.stringify(info) !== JSON.stringify(v.info)) { v.info = info; v.cardKey = ''; }
-  });
+  }, () => { v.fetching = false; }); // 読めなかったときは「待ちなし」とせず、前の結果のまま次の回で読み直す
 }
 function dropCard(v) {
   v.cardOff = false;
@@ -252,7 +252,10 @@ function dropCard(v) {
 }
 function updateCard(v) {
   if (v.cardOff) return;
-  const text = tailText(v, 40), c = choices(text);
+  const text = tailText(v, 40);
+  let c = choices(text);
+  // IssueDeck の返事待ちの間は端末に選択肢が出ない。本文の番号の並びをボタンにしないよう、選んでいる印の付いた並びだけを使う
+  if (issueWaiting(v) && !c?.cursor) c = null;
   // 選択肢が同じでも確認の本文が変われば別の確認
   const screen = confirmText(text);
   if (screen !== v.screen) {
