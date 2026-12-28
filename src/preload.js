@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('bridge', {
   resize: (id, c, r) => ipc.send('pty:resize', id, c, r),
   kill: (id) => ipc.invoke('pty:kill', id),
   listRemote: (host) => ipc.invoke('remote:list', host),
+  pending: (pane) => ipc.invoke('transcript:pending', pane),
   pickDir: (cur) => ipc.invoke('dialog:dir', cur),
   copy: (t) => ipc.send('clipboard:write', t),
   notify: (id, t, b) => ipc.send('notify', id, t, b),

@@ -1,5 +1,5 @@
 'use strict';
-/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, classify, bridge */
+/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, classify, choices, bridge */
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const AGENTS = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini', shell: 'ターミナル', custom: 'その他' };
@@ -48,7 +48,7 @@ function mount(pane) {
   $('#grid').append(root);
   term.open(box);
 
-  const v = { pane, term, fit, root, st, title, maxBtn, status: 'starting', running: false, lastOut: 0, quietSince: 0, over: null };
+  const v = { pane, term, fit, root, box, st, title, maxBtn, card: null, status: 'starting', running: false, lastOut: 0, quietSince: 0, over: null };
   views.set(pane.id, v);
 
   term.onData((d) => { if (v.running) bridge.write(pane.id, d); });
@@ -180,9 +180,9 @@ function focusPane(id, grab = true) {
 }
 
 /* ---------- 状態の判定 ---------- */
-function tailText(v) {
+function tailText(v, max = 15) {
   const b = v.term.buffer.active, out = [];
-  for (let y = b.baseY + v.term.rows - 1; y >= b.baseY && out.length < 15; y--) {
+  for (let y = b.baseY + v.term.rows - 1; y >= b.baseY && out.length < max; y--) {
     const s = b.getLine(y)?.translateToString(true);
     if (s && s.trim()) out.unshift(s);
   }
@@ -218,6 +218,58 @@ function tick() {
       if (s === 'waiting') alertUser(v, 'が確認を待っています');
     }
   }
+  for (const v of views.values()) { if (v.status === 'waiting' && v.running) updateCard(v); else dropCard(v); }
+}
+
+/* ---------- 確認待ちのカード ---------- */
+// 何を待っているかは会話ログ（Claude Code のみ）から、押せる選択肢は画面から取る。
+// 選択肢を画面から取るのは、いま端末が受け付けている入力とずれないようにするため
+const KIND = { plan: '計画の確認', question: '質問', tool: '許可の確認' };
+function dropCard(v) {
+  v.cardOff = false;
+  if (!v.card) return;
+  v.card.remove(); v.card = null; v.cardKey = ''; v.info = undefined;
+}
+function updateCard(v) {
+  if (v.cardOff) return;
+  const c = choices(tailText(v, 40));
+  const key = JSON.stringify(c);
+  if (key === v.cardKey) return;
+  v.cardKey = key;
+  if (v.pane.agent === 'claude' && !v.pane.attach && !v.fetching) {
+    v.fetching = true;
+    bridge.pending(v.pane).then((info) => { v.info = info; }, () => { v.info = null; })
+      .finally(() => { v.fetching = false; if (v.status === 'waiting' && !v.cardOff) drawCard(v, choices(tailText(v, 40))); });
+  }
+  drawCard(v, c);
+}
+function drawCard(v, c) {
+  const info = v.info;
+  if (!c && !info) { v.card?.remove(); v.card = null; return; }
+  const head = el('div', { className: 'card-head' },
+    el('b', { textContent: info ? (info.kind === 'tool' ? `${info.tool} の許可` : KIND[info.kind]) : '確認待ち' }),
+    el('span', { className: 'q', textContent: c?.question || '' }),
+    el('button', { className: 'quiet', textContent: '端末で答える', title: 'カードを閉じる（端末ではそのまま答えられます）', onclick: () => { v.cardOff = true; v.card?.remove(); v.card = null; v.term.focus(); } }));
+  const body = [];
+  if (info?.kind === 'plan') body.push(el('div', { className: 'card-body plan', textContent: info.plan }));
+  if (info?.kind === 'tool' && info.detail) body.push(el('div', { className: 'card-body mono', textContent: info.detail }));
+  if (info?.kind === 'question') {
+    body.push(el('div', { className: 'card-body' }, ...info.questions.map((q) => el('div', { className: 'qa' },
+      el('p', {}, q.header ? el('span', { className: 'tag', textContent: q.header }) : '', q.question, q.multiSelect ? el('span', { className: 'tag', textContent: '複数選べる' }) : ''),
+      el('ul', {}, ...q.options.map((o) => el('li', {}, el('b', { textContent: o.label }), o.description ? `　${o.description}` : '')))))));
+  }
+  const multi = info?.kind === 'question' && info.questions.some((q) => q.multiSelect);
+  const acts = el('div', { className: 'card-acts' });
+  if (c && !multi) {
+    for (const o of c.options) {
+      acts.append(el('button', { className: o.current ? 'primary' : '', textContent: /^\d+$/.test(o.key) ? `${o.key}. ${o.label}` : o.label,
+        onclick: () => { if (v.running) bridge.write(v.pane.id, o.key); v.term.focus(); } }));
+    }
+    acts.append(el('button', { className: 'quiet', textContent: 'Esc', title: 'Esc キーを送る（取り消し・計画を続ける）', onclick: () => { if (v.running) bridge.write(v.pane.id, '\x1b'); v.term.focus(); } }));
+  } else acts.append(el('span', { className: 'note', textContent: multi ? '複数選ぶ質問は、端末で選んでから Enter で確定してください。' : '選択肢は端末で選んでください。' }));
+  const card = el('section', { className: 'card', ariaLabel: `${v.pane.title} の確認` }, head, ...body, acts);
+  if (v.card) v.card.replaceWith(card); else v.box.after(card);
+  v.card = card;
 }
 
 /* ---------- サイドバー ---------- */

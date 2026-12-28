@@ -29,6 +29,14 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -SshHost user@100.64.0.1 -S
 - フォルダを分けても隔離にはならない。エージェントはコマンドでフォルダの外にも触れられる
 - ペインを閉じても作業フォルダと worktree は残る
 
+## 確認待ちのカード
+
+エージェントが確認を待つと、ペインの下にカードが出る。
+
+- 押せる選択肢は画面から拾う（番号付きの並びと `(y/n)`）。ボタンを押すと、その番号のキーを端末へ送る。`Esc` は取り消し・計画を続ける
+- Claude Code は会話ログ（`~/.claude/projects/*/<セッションID>.jsonl` の末尾）から、何を待っているかも出す。計画（ExitPlanMode）は本文、質問（AskUserQuestion）は選択肢と説明、ツールの許可はコマンドやファイル名。SSH 接続先のものも ssh で読む
+- 複数選ぶ質問は端末で答える。「端末で答える」でカードを閉じられる（次に確認を待つまで出ない）
+
 ## キー操作
 
 | キー | 動作 |
@@ -54,4 +62,4 @@ npm run test:app  # 実アプリ + sshd + tmux の通しテスト（Linux・root
 npm run pack      # dist/agent-toban.zip を作る
 ```
 
-「確認待ち / 作業中」は画面の文字から推定している。CLI の表示が変わって判定が外れたら `src/classify.js` を直す。
+「確認待ち / 作業中」と、カードの選択肢は画面の文字から推定している。CLI の表示が変わって判定が外れたら `src/classify.js` を直す。会話ログの読み方は `src/spec.js` の `pendingFromTranscript`（非公開の形式なので、読めなければカードに本文が出ないだけ）。

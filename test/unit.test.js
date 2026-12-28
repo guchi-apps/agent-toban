@@ -1,9 +1,9 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
-const { buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf } = require('../src/spec');
+const { buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, pendingFromTranscript, transcriptScript } = require('../src/spec');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
-const { classify } = require('../src/classify');
+const { classify, choices } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
 
 test('Windowsでは cmd.exe 経由で起動し、再開時は同じ会話を開く', () => {
@@ -72,4 +72,31 @@ test('SSH先の準備: tmux の前に sh で実行され、作業用コピーが
   assert.throws(() => run({ prep: 'worktree', repo: 'a/b', dir: '~/apps/b-worktrees/toban-1' }, 'git() { return 1; };'));
   assert.equal(remotePrep({ prep: 'mkdir', dir: "~/agent-work/it's" }), `mkdir -p $HOME/'agent-work/it'\\''s'`);
   assert.equal(remotePrep({ dir: '~' }), '');
+});
+
+test('画面から選択肢を拾う', () => {
+  const c = choices(' Bash command\n   rm -rf dist\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don\'t ask again for rm\n   3. No, and tell Claude what to do differently (esc)');
+  assert.equal(c.question, 'Do you want to proceed?');
+  assert.deepEqual(c.options.map((o) => [o.key, o.current]), [['1', true], ['2', false], ['3', false]]);
+  // 説明の行が挟まっても続きの番号を拾い、枠線は落とす
+  const q = choices('╭────╮\n│ どの方式にしますか？ │\n│ ❯ 1. A案 │\n│      速い │\n│   2. B案 │\n╰────╯');
+  assert.equal(q.question, 'どの方式にしますか？'); assert.deepEqual(q.options.map((o) => o.label), ['A案', 'B案']);
+  // 古い並びではなく最後の並びを使う
+  assert.deepEqual(choices('1. old\n2. old2\nNext?\n❯ 1. new\n  2. new2').options.map((o) => o.label), ['new', 'new2']);
+  assert.deepEqual(choices('Overwrite? (y/n)').options.map((o) => o.key), ['y\r', 'n\r']);
+  assert.equal(choices('❯ 1. Only one'), null);
+  assert.equal(choices('作業が終わりました'), null);
+});
+test('会話ログから、答えを待っている呼び出しを取り出す', () => {
+  const L = (o) => JSON.stringify(o);
+  const use = (id, name, input) => L({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+  const res = (id) => L({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } });
+  const plan = [use('a', 'Bash', { command: 'ls' }), res('a'), use('b', 'ExitPlanMode', { plan: '# 計画\n1. やる' })].join('\n');
+  assert.deepEqual(pendingFromTranscript('{"partial line\n' + plan), { kind: 'plan', tool: 'ExitPlanMode', plan: '# 計画\n1. やる' });
+  assert.equal(pendingFromTranscript(plan + '\n' + res('b')), null);
+  const q = pendingFromTranscript(use('c', 'AskUserQuestion', { questions: [{ question: 'どれ？', header: '方式', multiSelect: false, options: [{ label: 'A', description: '速い' }, { label: 'B' }] }] }));
+  assert.equal(q.kind, 'question'); assert.deepEqual(q.questions[0].options, [{ label: 'A', description: '速い' }, { label: 'B', description: '' }]);
+  assert.deepEqual(pendingFromTranscript(use('d', 'Bash', { command: 'rm -rf dist', description: 'x' })), { kind: 'tool', tool: 'Bash', detail: 'rm -rf dist' });
+  assert.equal(pendingFromTranscript('not json\n'), null);
+  assert.throws(() => transcriptScript('../../etc/passwd'));
 });

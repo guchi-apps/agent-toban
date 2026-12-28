@@ -145,4 +145,40 @@ function sshError(stderr) {
   return (stderr || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^Warning: Permanently added/.test(l)).slice(-4).join('\n');
 }
 
-module.exports = { sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+// Claude Code の会話ログ（jsonl の末尾）から、まだ結果の返っていない最後のツール呼び出しを取り出す。
+// 形式は非公開なので、読めない行や想定外の形は黙って飛ばす（カードが出ないだけで端末では答えられる）
+function pendingFromTranscript(text) {
+  const done = new Set(), calls = [];
+  for (const line of String(text || '').split('\n')) {
+    let o; try { o = JSON.parse(line); } catch { continue; }
+    const c = o?.message?.content;
+    if (!Array.isArray(c)) continue;
+    for (const b of c) {
+      if (b?.type === 'tool_result' && b.tool_use_id) done.add(b.tool_use_id);
+      else if (o.type === 'assistant' && b?.type === 'tool_use' && b.id) calls.push(b);
+    }
+  }
+  const t = calls.reverse().find((b) => !done.has(b.id));
+  if (!t) return null;
+  const i = t.input && typeof t.input === 'object' ? t.input : {};
+  const str = (v) => (typeof v === 'string' ? v : '');
+  if (t.name === 'ExitPlanMode') return str(i.plan) ? { kind: 'plan', tool: t.name, plan: i.plan } : null;
+  if (t.name === 'AskUserQuestion' && Array.isArray(i.questions)) {
+    const questions = i.questions.filter((q) => q && str(q.question)).map((q) => ({
+      question: q.question, header: str(q.header), multiSelect: !!q.multiSelect,
+      options: (Array.isArray(q.options) ? q.options : []).map((o) => ({ label: str(o?.label), description: str(o?.description) })).filter((o) => o.label),
+    }));
+    return questions.length ? { kind: 'question', tool: t.name, questions } : null;
+  }
+  const detail = str(i.command) || str(i.file_path) || str(i.url) || str(i.pattern) || str(i.description) || str(i.prompt);
+  return { kind: 'tool', tool: String(t.name || ''), detail: detail.slice(0, 2000) };
+}
+
+// 接続先で、セッションIDの会話ログの末尾を出す（標準入力で sh に渡す）
+function transcriptScript(sessionId) {
+  if (!UUID_RE.test(sessionId || '')) throw new Error('セッションIDが正しくありません。');
+  return `f=$(ls -t "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/${sessionId}.jsonl 2>/dev/null | head -n 1)\n[ -n "$f" ] && tail -c ${TRANSCRIPT_BYTES} "$f"\nexit 0\n`;
+}
+const TRANSCRIPT_BYTES = 512 * 1024;
+
+module.exports = { pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

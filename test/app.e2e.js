@@ -11,9 +11,14 @@ fs.mkdirSync(bin); fs.mkdirSync(proj);
 // 偽の claude: 引数を表示し、go で作業中→完了、ask で確認待ち
 fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/bash
 echo "ARGS:$*"; echo "Claude Code (テスト用)"
+SID=$(echo "$*" | grep -oE '[0-9a-f-]{36}' | head -n1)
+PLAN=${JSON.stringify(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p1', name: 'ExitPlanMode', input: { plan: '# テスト計画\n1. 画面を作る\n2. テストする' } }] } }))}
 while true; do printf '❯ '; IFS= read -r l || exit; case "$l" in
  *go*) echo "✻ Pondering… (3s · ↓ 1.2k tokens)"; sleep 3; clear; echo "● 作業が終わりました";;
- *ask*) echo "Do you want to proceed?"; echo "❯ 1. Yes"; read -r _; clear;;
+ *ask*) echo "Do you want to proceed?"; echo "❯ 1. Yes"; echo "  2. No"; read -r _; clear;;
+ *plan*) mkdir -p "$HOME/.claude/projects/fake"; printf '%s\n' "$PLAN" >> "$HOME/.claude/projects/fake/$SID.jsonl"
+   echo "Would you like to proceed?"; echo "❯ 1. Yes, and auto-accept edits"; echo "  2. Yes, and manually approve edits"; echo "  3. No, keep planning"
+   IFS= read -rsn1 a; clear; echo "ANS:$a";;
  *exit*) exit 0;; *) echo "GOT:$l";; esac; done
 `, { mode: 0o755 });
 fs.writeFileSync(path.join(tmp, '.bash_profile'), `export PATH="${bin}:$PATH"\n`);
@@ -77,6 +82,17 @@ const remoteName = `toban-e2e-${process.pid}`;
     await page.keyboard.type('hello'); await page.keyboard.press('Enter');
     await until('入力が届く', async () => /GOT:hello/.test(await text(page, 0)));
     await until('待機中になる', async () => (await status(page, 0)) === 'idle');
+
+    // 計画カード: 会話ログの計画と、画面の選択肢がボタンで出る。押すと番号が端末に届く
+    await page.keyboard.type('plan'); await page.keyboard.press('Enter');
+    const card = page.locator('.pane').nth(0).locator('.card');
+    await until('計画カードが出る', async () => /テスト計画[\s\S]*テストする/.test(await card.locator('.card-body').innerText()));
+    assert.equal(await card.locator('.card-head b').innerText(), '計画の確認');
+    assert.equal(await card.locator('.card-acts button').count(), 4);
+    await page.screenshot({ path: path.join(shots, '1b-plan-card.png') });
+    await card.locator('button', { hasText: '2. Yes, and manually' }).click();
+    await until('答えが端末に届く', async () => /ANS:2/.test(await text(page, 0)));
+    await until('カードが消える', async () => (await card.count()) === 0);
 
     await page.click('#add-host'); await page.fill('#h-name', 'サブPC'); await page.fill('#h-target', 'root@127.0.0.1'); await page.click('#dlg-host button[type=submit]');
     const remoteBtn = page.locator('#hosts .list button', { hasText: 'sample-issue-245' });

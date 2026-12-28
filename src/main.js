@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
-const { buildLaunch, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT } = require('./spec');
+const { buildLaunch, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE } = require('./spec');
 
 if (process.env.AGENT_TOBAN_DATA) app.setPath('userData', process.env.AGENT_TOBAN_DATA);
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -147,6 +147,39 @@ ipcMain.handle('remote:list', (_e, host) => new Promise((resolve) => {
   child.stdin.on('error', () => {}); // 接続失敗時の EPIPE。原因は上の stderr で伝える
   child.stdin.end(LIST_SCRIPT);
 }));
+
+// 確認待ちのときに、何を待っているか（計画・質問・ツールの許可）を会話ログから読む。読めなければ null
+function readTail(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const size = fs.fstatSync(fd).size, len = Math.min(size, TRANSCRIPT_BYTES), buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    return buf.toString('utf8');
+  } finally { fs.closeSync(fd); }
+}
+function localTranscript(sessionId) {
+  const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+  let best = null;
+  for (const d of fs.existsSync(root) ? fs.readdirSync(root) : []) {
+    const f = path.join(root, d, `${sessionId}.jsonl`);
+    try { const t = fs.statSync(f).mtimeMs; if (!best || t > best.t) best = { f, t }; } catch { /* このフォルダには無い */ }
+  }
+  return best ? readTail(best.f) : '';
+}
+const remoteTranscript = (host, sessionId) => new Promise((resolve) => {
+  let args;
+  try { args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), 'sh -s']; } catch { return resolve(''); }
+  const child = execFile(sshPath(), args, { timeout: 15000, windowsHide: true, maxBuffer: TRANSCRIPT_BYTES * 2 }, (err, stdout) => resolve(err ? '' : stdout));
+  child.stdin.on('error', () => {});
+  child.stdin.end(transcriptScript(sessionId));
+});
+ipcMain.handle('transcript:pending', async (_e, pane) => {
+  if (pane.agent !== 'claude' || pane.attach || !UUID_RE.test(pane.sessionId || '')) return null;
+  try {
+    const text = pane.place === 'ssh' ? await remoteTranscript(pane.host, pane.sessionId) : localTranscript(pane.sessionId);
+    return pendingFromTranscript(text);
+  } catch { return null; }
+});
 
 ipcMain.handle('dialog:dir', async (_e, current) => {
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], defaultPath: current || os.homedir() });
