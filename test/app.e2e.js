@@ -24,8 +24,9 @@ while true; do printf '❯ '; IFS= read -r l || exit; case "$l" in
  *exit*) exit 0;; *) echo "GOT:$l";; esac; done
 `, { mode: 0o755 });
 fs.writeFileSync(path.join(tmp, '.bash_profile'), `export PATH="${bin}:$PATH"\n`);
-// 偽の gh: このPCと接続先のリポジトリ一覧
+// 偽の gh: このPCと接続先のリポジトリ一覧と、Issue の見出し
 fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh
+[ "$1" = api ] && { echo '見本の見出し'; exit 0; }
 printf 'someone/other-repo\\tfalse\\t2026-01-02T00:00:00Z\\nsomeone/my-repo\\ttrue\\t2026-01-01T00:00:00Z\\n'
 `, { mode: 0o755 });
 // 専用の sshd と、それを使うための ssh ラッパー
@@ -285,7 +286,7 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('IssueDeck のペイン名', async () => (await ip.locator('.title').innerText()) === '#246 sample');
     await until('リポジトリごとにまとまり、端末の名札が付く', async () => {
       const g = page.locator('#session-list .group', { has: page.locator('h2', { hasText: /^sample$/ }) });
-      return (await g.locator('.name').allInnerTexts()).includes('#246') && (await g.locator('.dev').allInnerTexts()).includes('サブPC');
+      return (await g.locator('.num').allInnerTexts()).includes('#246') && (await g.locator('.name').allInnerTexts()).some((t) => t.includes('見本の見出し')) && (await g.locator('.dev').allInnerTexts()).includes('サブPC');
     });
     await until('会話ログで確認待ちになる', async () => (await status(page, 6)) === 'waiting', 20000);
     assert.match(await ip.locator('.card-body').innerText(), /Issue 246 の計画/);
