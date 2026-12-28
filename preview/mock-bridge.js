@@ -10,7 +10,7 @@
   const panes = [
     pane('wait', '予約サイト #12', 'claude', 'me@subpc', '~/apps/booking', { repo: 'example/booking' }),
     pane('plan', '#56 blog', 'shell', 'me@subpc', '~/apps/blog-worktrees/issue-56', { attach: true, tmux: 'blog-issue-56', issue: { repo: 'example/blog', number: 56 } }),
-    pane('busy', '#34 tools', 'claude', 'me@subpc', '~/apps/tools', { repo: 'example/tools' }),
+    pane('busy', 'tools · Claude Code', 'claude', 'me@subpc', '~/apps/tools', { repo: 'example/tools' }),
     pane('done', 'booking · Codex', 'codex', '', 'D:\\work\\booking'),
     pane('idle', 'tools · Gemini', 'gemini', '', 'D:\\work\\tools'),
     pane('stop', '画像の一括変換', 'custom', '', 'D:\\work\\images'),
@@ -56,9 +56,10 @@
     pending: async (p) => pending[p.id] || null,
     deckOpen: async () => {}, deckLayout() {}, deckNav() {}, onDeckUrl() {}, onDeckError() {},
     endRemote: async () => ({}),
+    issueTitle: async (_h, i) => ({ 56: '記事一覧にページ送りを付ける', 78: 'CSVの取り込みで文字化けを直す' }[i.number] || null),
     listRemote: async (h) => (h === 'me@macmini' ? { error: 'connect to host macmini port 22: Connection timed out' } : { sessions: [
-      { name: 'busy', path: '~/apps/tools', repo: 'example/tools', tail: tail.run }, { name: 'wait', path: '~/apps/booking', repo: 'example/booking', tail: tail.ask },
-      { name: 'blog-issue-56', path: '~/apps/blog-worktrees/issue-56', tail: tail.ask, issue: { repo: 'example/blog', number: 56 } }, { name: 'blog-release-review', path: '~/apps/blog', repo: 'example/blog', tail: tail.none }, { name: 'tools-issue-78', path: '~/apps/tools-worktrees/issue-78', repo: 'example/tools', issue: { repo: 'example/tools', number: 78 }, tail: tail.run }, { name: 'scratch', path: '~', tail: tail.none }] }),
+      { name: 'busy', path: '~/apps/tools', repo: 'example/tools', topic: '一覧の余白を詰める', tail: tail.run }, { name: 'wait', path: '~/apps/booking', repo: 'example/booking', tail: tail.ask },
+      { name: 'blog-issue-56', path: '~/apps/blog-worktrees/issue-56', tail: tail.ask, issue: { repo: 'example/blog', number: 56 } }, { name: 'blog-release-review', path: '~/apps/blog', repo: 'example/blog', tail: tail.none }, { name: 'tools-issue-78', path: '~/apps/tools-worktrees/issue-78', repo: 'example/tools', issue: { repo: 'example/tools', number: 78 }, tail: tail.run }, { name: 'scratch', path: '~', tail: tail.none }, { name: 'blog-remote-k3m9', path: '~/apps/blog-worktrees/remote-k3m9', repo: 'example/blog', topic: '下書きの自動保存の間隔を見直してほしい', tail: tail.none }] }),
     onData: (f) => { onData = f; }, onExit: (f) => { onExit = f; }, onUpdate: (f) => { onUpdate = f; },
   };
 })();

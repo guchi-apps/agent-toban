@@ -1,5 +1,6 @@
 'use strict';
 // ペインの設定から、実際に起動するコマンドを組み立てる（副作用なし・単体テスト対象）
+const { agentTitle } = require('./classify');
 const HOST_RE = /^(?!-)[A-Za-z0-9._-]+(@[A-Za-z0-9._:-]+)?$/;
 const TMUX_RE = /^[^:.\x00-\x1f'"]+$/;
 const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -126,7 +127,8 @@ function buildLaunch(p, { platform = process.platform, resume = false } = {}) {
     const file = win ? 'ssh.exe' : 'ssh';
     if (!TMUX_RE.test(p.tmux || '')) throw new Error(`tmux のセッション名に使えない文字があります: ${p.tmux}`);
     let remote;
-    if (p.attach) {
+    // 一度存在を確かめたセッションは、つなぐだけにする（終わらせたエージェントが開き直しで立ち上がらないように）
+    if (p.attach || p.seen) {
       remote = `${TMUX} attach-session -t ${sq('=' + p.tmux)}`;
     } else {
       const cmd = agentCommand(p);
@@ -168,12 +170,26 @@ function parseRepos(out) {
   return list;
 }
 
-// 接続先の tmux セッション一覧と、それぞれの画面末尾を1回の ssh で取る。標準入力で sh に渡す
+// 接続先の tmux セッション一覧と、それぞれの画面末尾を1回の ssh で取る。標準入力で sh に渡す。
+// IssueDeck のリモートセッション（"<repo>-remote-…"）は名前を指定して起こすので要約が付かない。
+// 代わりに会話ログから、最初の指示を含むはずの発話の行を渡す
 const LIST_SCRIPT = `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin
 command -v tmux >/dev/null 2>&1 || { echo '@@NOTMUX'; exit 0; }
-tmux -u list-sessions -F '#{session_name}|#{session_activity}|#{session_path}' 2>/dev/null | while IFS= read -r l; do
+fmt='#{session_name}|#{session_activity}|#{session_path}'
+if ! s=$(tmux -u list-sessions -F "$fmt" 2>/dev/null); then
+# サーバーが動いていないだけなら0件。それ以外の失敗を0件にすると、開いている画面が閉じてしまう
+m=$(tmux -u list-sessions -F "$fmt" 2>&1 >/dev/null)
+case $m in *'no server running'*|*'no sessions'*|*'(No such file or directory)'*) s= ;; *) printf '@@ERR|%s\\n' "$m"; exit 0 ;; esac
+fi
+[ -n "$s" ] && printf '%s\\n' "$s" | while IFS= read -r l; do
 printf '@@S|%s\\n' "$l"
 p=\${l#*|}; p=\${p#*|}; printf '@@O|%s\\n' "$(git -C "$p" config --get remote.origin.url 2>/dev/null)"
+printf '@@T|%s\\n' "$(tmux -u display-message -p -t "=\${l%%|*}:" '#{pane_title}' </dev/null 2>/dev/null)"
+case \${l%%|*} in *-remote-*)
+d=$(printf '%s' "$p" | sed 's/[^A-Za-z0-9]/-/g')
+f=$(ls -t "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/"$d"/*.jsonl 2>/dev/null | head -n 1)
+[ -n "$f" ] && grep -F '"type":"user"' "$f" | grep -v '"tool_use_id"' | head -n 5 | cut -c1-65536 | sed 's/^/@@P|/' ;;
+esac
 tmux -u capture-pane -p -t "=\${l%%|*}:" </dev/null 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15
 done
 echo '@@END'
@@ -207,6 +223,8 @@ function githubRepo(originUrl) {
 
 function parseSessions(out) {
   if (out.includes('@@NOTMUX')) throw new Error('接続先に tmux が入っていません。');
+  const failed = out.match(/^@@ERR\|(.*)$/m);
+  if (failed) throw new Error(`接続先のセッションを確認できません: ${failed[1]}`);
   if (!out.includes('@@END')) throw new Error('一覧の取得が途中で切れました。');
   const list = [];
   for (const line of out.split(/\r?\n/)) {
@@ -219,9 +237,32 @@ function parseSessions(out) {
       const repo = githubRepo(line.slice(4)), issue = issueOf(s.name, line.slice(4));
       if (repo) s.repo = repo;
       if (issue) s.issue = issue;
+    } else if (line.startsWith('@@T|') && list.length && !list[list.length - 1].tail.length) {
+      const s = list[list.length - 1], topic = agentTitle(line.slice(4), s.name);
+      if (topic) s.topic = topic;
+    } else if (line.startsWith('@@P|') && list.length && !list[list.length - 1].tail.length) {
+      const s = list[list.length - 1], topic = s.topic || promptTitle(line.slice(4));
+      if (topic) s.topic = topic;
     } else if (list.length) list[list.length - 1].tail.push(line);
   }
   return list;
+}
+
+// 会話ログの1行が利用者の発話なら、その1行目を返す。コマンドの記録や中断の印は指示ではないので使わない
+function promptTitle(line) {
+  let o; try { o = JSON.parse(line); } catch { return ''; }
+  if (o?.type !== 'user' || o.isMeta || o.isCompactSummary) return '';
+  const c = o.message?.content;
+  const text = (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b?.type === 'text').map((b) => b.text).join('\n') : '').trim();
+  if (/^(<|\[Request interrupted|Caveat:)/.test(text)) return '';
+  return (text.split('\n').map((l) => l.replace(/^#+\s*/, '').trim()).find(Boolean) || '').slice(0, 120);
+}
+
+// Issue の見出しを、接続先の GitHub CLI で読む（標準入力で sh に渡す）
+function issueTitleScript({ repo, number } = {}) {
+  const r = repoOf(repo);
+  if (!r || r !== repo || !Number.isInteger(number) || number < 1) throw new Error('Issue の指定が正しくありません。');
+  return `PATH=$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin\ngh api ${sq(`repos/${r}/issues/${number}`)} --jq .title </dev/null\n`;
 }
 
 // 原因の行（設定ファイルの行番号など）は最終行より前に出るので、末尾の数行をまとめて見せる
@@ -298,4 +339,4 @@ function remoteSaveCommand(name) {
 }
 const quotePath = (p) => (/\s/.test(p) ? `"${p}"` : p);
 
-module.exports = { endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+module.exports = { promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

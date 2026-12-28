@@ -30,7 +30,7 @@ const open = async () => {
   app.process().stderr.on('data', (d) => process.stderr.write(d));
   const page = await app.firstWindow();
   page.on('pageerror', (e) => { console.error('PAGEERROR', e); process.exitCode = 1; });
-  await page.waitForSelector('#ver-text:not(:empty)');
+  await page.waitForSelector('#ver-name:not(:empty)', { state: 'attached' });
   return { app, page };
 };
 const text = (page, i) => page.locator('.pane').nth(i).locator('.xterm-rows').innerText();
@@ -83,7 +83,8 @@ const add = async (page, agent, _title, command) => {
     await page.locator('.pane').nth(2).locator('button', { hasText: '閉じる' }).click();
     await until('ペインを閉じる', async () => (await page.locator('.pane').count()) === 2);
 
-    await page.click('#ver-check').catch(() => {}); // 起動10秒後の自動確認が先に走っていれば不要
+    await page.click('#settings'); await page.click('#ver-check', { timeout: 5000 }).catch(() => {}); // 起動10秒後の自動確認が先に走っていれば不要
+    await page.click('#dlg-settings [data-close]');
     await until('更新の準備ができる', async () => (await page.locator('#update').innerText()).includes(next) && page.locator('#update').isVisible(), 120000);
     await page.screenshot({ path: path.join(shots, 'windows.png') });
     await page.click('#update'); await page.click('#c-yes');
@@ -94,7 +95,7 @@ const add = async (page, agent, _title, command) => {
     await until('終了を待つ', () => !running());
 
     ({ app, page } = await open());
-    await until('新しい版が表示される', async () => (await page.locator('#ver-text').innerText()).startsWith(next));
+    await until('新しい版が表示される', async () => (await page.locator('#ver-name').innerText()).endsWith(next));
     await until('開いていたペインが戻る', async () => (await page.locator('.pane').count()) === 2);
     const saved = JSON.parse(fs.readFileSync(path.join(process.env.APPDATA, 'Agent Toban', 'settings.json'), 'utf8'));
     assert.equal(saved.fontSize, 14); console.log('ok 旧名の設定を引き継ぐ');
