@@ -14,6 +14,13 @@ const { start, stop } = require('./preview');
   await page.waitForSelector('.pane[data-s=done]', { state: 'attached', timeout: 15000 });
   for (const s of ['waiting', 'busy', 'idle', 'stopped']) await page.waitForSelector(`.pane[data-s=${s}]`, { state: 'attached' });
   await page.screenshot({ path: path.join(out, 'main.png') });
+  // 端末のリンクから開いた画像
+  await page.click('#session-list button[data-pane=done]');
+  const link = page.locator('.pane.focus .xterm-rows span', { hasText: 'グラフを開く' }).first();
+  const at = await link.boundingBox(), x = at.x + at.width / 2, y = at.y + at.height / 2; // 端末の操作面が文字の上にあるので、位置で指す
+  await page.mouse.move(x, y); await page.waitForSelector('.link-tip'); await page.screenshot({ path: path.join(out, 'link.png') });
+  await page.mouse.click(x, y); await page.waitForSelector('#file-img:not([hidden])'); await page.screenshot({ path: path.join(out, 'file.png') });
+  await page.click('#dlg-file [data-close]');
   await page.click('#settings'); await page.screenshot({ path: path.join(out, 'settings.png') }); await page.click('#dlg-settings [data-close]');
   await page.click('#new'); await page.screenshot({ path: path.join(out, 'dialog.png') });
   await page.locator('input[value=repo] + span').click(); await page.waitForSelector('#repo-list [role=option]'); await page.screenshot({ path: path.join(out, 'repos.png') });
@@ -21,5 +28,5 @@ const { start, stop } = require('./preview');
   await page.screenshot({ path: path.join(out, 'empty.png') });
   await b.close(); stop();
   if (errors.length) { console.error(errors.join('\n')); process.exit(1); }
-  console.log('shots/ に保存しました: main.png settings.png dialog.png repos.png empty.png');
+  console.log('shots/ に保存しました: main.png link.png file.png settings.png dialog.png repos.png empty.png');
 })().catch((e) => { console.error(e); process.exit(1); });

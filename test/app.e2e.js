@@ -364,6 +364,39 @@ const copyImage = (page) => page.evaluate(async () => {
     fs.appendFileSync(log, JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'ok' }] } }) + '\n');
     await until('IssueDeck で答えると確認待ちが解ける', async () => (await status(page, 6)) !== 'waiting' && (await ip.locator('.card').count()) === 0, 20000);
 
+    // 端末のリンク: 接続先の tmux 越しでも行き先が届き、押すと画像を表示して保存できる
+    const art = path.join(tmp, 'art'); fs.mkdirSync(art);
+    fs.copyFileSync(path.join(__dirname, '..', 'assets', 'icon.png'), path.join(art, 'a.png'));
+    // 起動したフォルダとは別の場所へ cd していても、相対パスは今いる場所から数える
+    tm('new-session', '-d', '-s', 'sample-issue-247', '-c', tmp, `cd art; printf '\\033]8;;file://anyhost${art}/a.png\\033\\\\OPEN-LINK\\033]8;;\\033\\\\\\nsee ./a.png\\nsee ./none.png\\n'; sleep 600`);
+    await refreshHosts(page);
+    await page.locator('#session-list button[data-tmux="sample-issue-247"]').click();
+    const lp = page.locator('.pane.focus');
+    const clickText = async (t) => {
+      const line = lp.locator('.xterm-rows > div', { hasText: t });
+      const box = await line.evaluate((el, s) => { const r = document.createRange(), w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) { const i = n.textContent.indexOf(s); if (i >= 0) { r.setStart(n, i); r.setEnd(n, i + s.length); const b = r.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; } } return null; }, t);
+      await page.mouse.move(box.x - 2, box.y); await page.mouse.move(box.x, box.y); await sleep(300);
+      await page.mouse.click(box.x, box.y);
+    };
+    const shownImage = () => page.locator('#file-img').evaluate((i) => !i.hidden && i.naturalWidth > 0);
+    await until('リンクの行が出る', async () => /OPEN-LINK/.test(await lp.locator('.xterm-rows').innerText()));
+    await clickText('OPEN-LINK');
+    await until('接続先の画像が表示される', shownImage);
+    await page.screenshot({ path: path.join(shots, '8-file.png') });
+    const saveTo = path.join(tmp, 'saved.png');
+    await app.evaluate(({ dialog }, f) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: f }); }, saveTo);
+    await page.click('#file-save');
+    await until('保存できる', async () => fs.readFileSync(saveTo).equals(fs.readFileSync(path.join(art, 'a.png'))));
+    await page.click('#dlg-file [data-close]');
+    await clickText('./a.png');
+    await until('パスの文字も押せる', shownImage);
+    await page.click('#dlg-file [data-close]');
+    await clickText('./none.png');
+    await until('無いファイルは理由を出す', async () => /見つかりません/.test(await page.locator('#file-msg').innerText()));
+    await page.click('#dlg-file [data-close]');
+    tm('kill-session', '-t', '=sample-issue-247');
+    await until('終わった画面は閉じる', async () => (await page.locator('.pane').count()) === 7);
+
     // 自動で閉じる: このPCは正常に終了したら閉じる
     const count = () => page.locator('.pane').count();
     await (await row(page, 2)).click(); // tool-a（このPCの claude）
@@ -400,7 +433,7 @@ const copyImage = (page) => page.evaluate(async () => {
   } catch (e) { await page.screenshot({ path: path.join(shots, 'fail.png') }).catch(() => {}); console.error(e); process.exitCode = 1; }
   finally {
     await app.close().catch(() => {}); sshd.kill(); deckServer.close();
-    for (const s of tm('ls', '-F', '#{session_name}').trim().split('\n')) if (/^(sample-issue-24[56]|toban-custom-)/.test(s)) tm('kill-session', '-t', `=${s}`);
+    for (const s of tm('ls', '-F', '#{session_name}').trim().split('\n')) if (/^(sample-issue-24[567]|toban-custom-)/.test(s)) tm('kill-session', '-t', `=${s}`);
     fs.rmSync(issueLog, { recursive: true, force: true });
     for (const f of pastedFiles()) if (!pastedBefore.has(f)) fs.rmSync(path.join(pasted, f), { force: true });
     for (const d of [`${rhome}/agent-work/${remoteName}`, ...['', '-origin.git', '-worktrees'].map((x) => `${rhome}/apps/${remoteName}${x}`)]) fs.rmSync(d, { recursive: true, force: true });

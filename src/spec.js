@@ -5,7 +5,9 @@ const HOST_RE = /^(?!-)[A-Za-z0-9._-]+(@[A-Za-z0-9._:-]+)?$/;
 const TMUX_RE = /^[^:.\x00-\x1f'"]+$/;
 const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // ssh の非ログインシェルでは Homebrew 等に PATH が通らないため補う
-const TMUX = 'PATH=$PATH:/opt/homebrew/bin:/usr/local/bin tmux -u';
+// 端末内のリンク（OSC 8）は、対応していると伝えないと tmux が落とす。-T の無い古い tmux には付けない
+const TMUX_PATH = 'PATH=$PATH:/opt/homebrew/bin:/usr/local/bin';
+const TMUX = `${TMUX_PATH} tmux -u $(${TMUX_PATH} tmux -T hyperlinks -V >/dev/null 2>&1 && echo -Thyperlinks)`;
 
 const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
@@ -368,4 +370,20 @@ function limiter(max) {
   return (run) => new Promise((resolve, reject) => { queue.push({ run, resolve, reject }); next(); });
 }
 
-module.exports = { limiter, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+/* ---------- 端末のリンクから開くファイル ---------- */
+const FILE_MAX_BYTES = 50 * 1024 * 1024;
+// 接続先のファイルを標準出力へ出すコマンド。1行目が絶対パス、続きが中身。
+// path は links.js の fileTarget を通した、絶対パス・"~/…"・"./…"。"./…" は tmux のペインが今いるフォルダから数え、
+// 分からなければ起動したフォルダ（dir）から。終了コード: 2 = 無い（探したパスを stderr に出す）、3 = 大きすぎる、4 = 読めない
+function remoteReadCommand(path, { tmux, dir } = {}) {
+  if (!/^(~(\/|$)|\.?\/)/.test(path || '') || /[\x00-\x1f]/.test(path)) throw new Error(`開けないパスです: ${path}`);
+  let find = `f=${remoteDir(path)}`;
+  if (path.startsWith('./')) {
+    const now = TMUX_RE.test(tmux || '') ? `b=$(${TMUX_PATH} tmux -u display-message -p -t ${sq(`=${tmux}:`)} '#{pane_current_path}' 2>/dev/null); ` : '';
+    find = `${now}[ -n "$b" ] || b=${remoteDir(dir)}; f="$b"/${sq(path.slice(2))}`;
+  }
+  const script = `${find}; [ -f "$f" ] || { printf %s "$f" >&2; exit 2; }; [ -r "$f" ] || exit 4; [ "$(wc -c < "$f")" -le ${FILE_MAX_BYTES} ] || exit 3; printf '%s\\n' "$f"; cat "$f"`;
+  return `sh -c ${sq(script)}`;
+}
+
+module.exports = { limiter, remoteReadCommand, FILE_MAX_BYTES, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
