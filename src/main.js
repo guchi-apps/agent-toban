@@ -154,7 +154,8 @@ ipcMain.handle('remote:list', (_e, host) => new Promise((resolve) => {
 ipcMain.on('update:check', () => updater.check());
 ipcMain.handle('update:install', () => { updating = updater.install(); return updating; });
 
-// 確認待ちのときに、何を待っているか（計画・質問・ツールの許可）を会話ログから読む。読めなければ null
+// 確認待ちのときに、何を待っているか（計画・質問・ツールの許可）を会話ログから読む。
+// 待ちが無ければ null。読み込みに失敗したときはエラーにして、画面側が「待ちなし」と区別できるようにする
 function readTail(file) {
   const fd = fs.openSync(file, 'r');
   try {
@@ -172,23 +173,20 @@ function localTranscript(sessionId) {
   }
   return best ? readTail(best.f) : '';
 }
-const remoteTranscript = (host, which) => new Promise((resolve) => {
-  let args;
-  try { args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), 'sh -s']; } catch { return resolve(''); }
-  const child = execFile(sshPath(), args, { timeout: 15000, windowsHide: true, maxBuffer: TRANSCRIPT_BYTES * 2 }, (err, stdout) => resolve(err ? '' : stdout));
+const remoteTranscript = (host, which) => new Promise((resolve, reject) => {
+  const args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), 'sh -s'];
+  const child = execFile(sshPath(), args, { timeout: 15000, windowsHide: true, maxBuffer: TRANSCRIPT_BYTES * 2 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
   child.stdin.on('error', () => {});
   child.stdin.end(transcriptScript(which));
 });
 ipcMain.handle('transcript:pending', async (_e, pane) => {
-  try {
-    let text;
-    // IssueDeck が起こしたセッションはIDが分からないので、作業フォルダの最新の会話ログを読む
-    if (pane.issue && pane.place === 'ssh' && pane.dir) text = await remoteTranscript(pane.host, { dir: pane.dir });
-    else if (pane.agent === 'claude' && !pane.attach && UUID_RE.test(pane.sessionId || '')) {
-      text = pane.place === 'ssh' ? await remoteTranscript(pane.host, { sessionId: pane.sessionId }) : localTranscript(pane.sessionId);
-    } else return null;
-    return pendingFromTranscript(text);
-  } catch { return null; }
+  let text;
+  // IssueDeck が起こしたセッションはIDが分からないので、作業フォルダの最新の会話ログを読む
+  if (pane.issue && pane.place === 'ssh' && pane.dir) text = await remoteTranscript(pane.host, { dir: pane.dir });
+  else if (pane.agent === 'claude' && !pane.attach && UUID_RE.test(pane.sessionId || '')) {
+    text = pane.place === 'ssh' ? await remoteTranscript(pane.host, { sessionId: pane.sessionId }) : localTranscript(pane.sessionId);
+  } else return null;
+  return pendingFromTranscript(text);
 });
 
 /* ---------- IssueDeck の埋め込み ----------
@@ -201,6 +199,10 @@ function deckView() {
   if (deck && !deck.webContents.isDestroyed()) return deck;
   deck = new WebContentsView({ webPreferences: { partition: 'persist:issuedeck', sandbox: true, contextIsolation: true, nodeIntegration: false } });
   const wc = deck.webContents;
+  // Electron は指定が無いと権限要求を確認なしで許可する。通知・カメラ・位置情報などは断り、コピーボタンの書き込みだけ通す
+  const allowed = (permission) => permission === 'clipboard-sanitized-write';
+  wc.session.setPermissionRequestHandler((_wc, permission, callback) => callback(allowed(permission)));
+  wc.session.setPermissionCheckHandler((_wc, permission) => allowed(permission));
   // 埋め込みのブラウザとして扱われてログインを断られないよう、Electron と Toban の名前は外す
   wc.setUserAgent(wc.getUserAgent().replace(/\s(Electron|Agent Toban|agent-toban)\/\S+/gi, ''));
   wc.setWindowOpenHandler(({ url }) => { if (httpUrl(url)) shell.openExternal(url); return { action: 'deny' }; });

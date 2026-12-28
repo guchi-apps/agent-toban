@@ -196,6 +196,15 @@ const toggleMaxShot = async (page, i, file) => {
       await sleep(300);
     }
     console.log('ok 番号付きの並びと作業中の表示があっても確認待ちのまま');
+    assert.equal(await ip.locator('.card-acts button').count(), 1); // 「IssueDeck で答える」だけ
+    assert.match(await ip.locator('.card-acts .note').innerText(), /IssueDeck の返事を待っています/);
+    console.log('ok 本文の番号の並びはボタンにしない');
+    // 会話ログの取得が一度失敗しても、確認待ちは外れない
+    const sshWrap = fs.readFileSync(path.join(bin, 'ssh'), 'utf8');
+    fs.writeFileSync(path.join(bin, 'ssh'), '#!/bin/sh\nexit 255\n');
+    for (let i = 0; i < 40; i++) { assert.equal(await status(page, 6), 'waiting'); await sleep(300); }
+    fs.writeFileSync(path.join(bin, 'ssh'), sshWrap);
+    console.log('ok 取得に失敗しても確認待ちのまま');
     await toggleMaxShot(page, 6, '6-issuedeck-card.png');
 
     // 「IssueDeck で答える」: 初回は IssueDeck の場所を聞き、右の枠に Issue を開く（Toban の画面に重ねた別の WebContents）
@@ -216,6 +225,11 @@ const toggleMaxShot = async (page, i, file) => {
       return d.visible && Math.abs(d.bounds.x - r.x) <= 1 && Math.abs(d.bounds.width - r.width) <= 1 && d.bounds.height > 300;
     });
     assert.match(await page.locator('#deck-url').innerText(), /\/issues\/someone\/sample\/246$/);
+    const inDeck = (js) => app.evaluate(({ BrowserWindow }, code) => BrowserWindow.getAllWindows()[0].contentView.children[0].webContents.executeJavaScript(code, true), js);
+    await until('枠のページの読み込み', async () => (await inDeck('document.readyState')) === 'complete');
+    assert.equal(await inDeck('Notification.requestPermission()'), 'denied');
+    assert.equal(await inDeck("navigator.permissions.query({ name: 'geolocation' }).then((s) => s.state)"), 'denied');
+    console.log('ok 枠の権限要求は断る');
     await page.screenshot({ path: path.join(shots, '7-deck-app.png') });
     fs.writeFileSync(path.join(shots, '7-deck-view.png'), await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].contentView.children[0].webContents.capturePage()).toPNG().toString('base64')), 'base64');
     fs.writeFileSync(path.join(shots, '7-deck-bounds.json'), JSON.stringify((await deckView()).bounds));
