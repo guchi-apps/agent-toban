@@ -24,6 +24,10 @@ while true; do printf '❯ '; IFS= read -r l || exit; case "$l" in
  *exit*) exit 0;; *) echo "GOT:$l";; esac; done
 `, { mode: 0o755 });
 fs.writeFileSync(path.join(tmp, '.bash_profile'), `export PATH="${bin}:$PATH"\n`);
+// 偽の gh: このPCと接続先のリポジトリ一覧
+fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh
+printf 'someone/other-repo\\tfalse\\t2026-01-02T00:00:00Z\\nsomeone/my-repo\\ttrue\\t2026-01-01T00:00:00Z\\n'
+`, { mode: 0o755 });
 // 専用の sshd と、それを使うための ssh ラッパー
 const port = 22022;
 execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', path.join(tmp, 'k')]);
@@ -32,7 +36,8 @@ fs.copyFileSync(path.join(tmp, 'k.pub'), path.join(tmp, 'ak'));
 if (process.getuid() === 0) fs.mkdirSync('/run/sshd', { recursive: true });
 const target = `${os.userInfo().username}@127.0.0.1`;
 const sshd = spawn('/usr/sbin/sshd', ['-D', '-f', '/dev/null', '-p', port, '-h', path.join(tmp, 'hk'), '-o', `AuthorizedKeysFile=${tmp}/ak`, '-o', 'StrictModes=no', '-o', 'ListenAddress=127.0.0.1', '-o', 'PidFile=none'], { stdio: 'ignore' });
-fs.writeFileSync(path.join(bin, 'ssh'), `#!/bin/sh\nexec /usr/bin/ssh -p ${port} -i ${tmp}/k -o UserKnownHostsFile=${tmp}/kh "$@"\n`, { mode: 0o755 });
+// 接続先の sh にも偽の gh を先に見せる。本物の gh だと、実在のリポジトリ名が画面や画像に出る
+fs.writeFileSync(path.join(bin, 'ssh'), `#!/bin/sh\nn=$#\nfor a in "$@"; do [ "$a" = "sh -s" ] && a='PATH=${bin}:$PATH sh -s'; set -- "$@" "$a"; done\nshift $n\nexec /usr/bin/ssh -p ${port} -i ${tmp}/k -o UserKnownHostsFile=${tmp}/kh "$@"\n`, { mode: 0o755 });
 
 const data = path.join(tmp, 'data');
 // 旧名の設定が引き継がれることも確かめる
@@ -80,9 +85,11 @@ const deckServer = require('node:http').createServer((req, res) => { res.setHead
 const deckPort = () => deckServer.address().port;
 // 接続先（root）の会話ログの置き場。IssueDeck のセッションの作業フォルダから決まる
 const issueLog = path.join(rhome, '.claude', 'projects', path.join(tmp, 'issue-wt').replace(/[^A-Za-z0-9]/g, '-'));
-// 右の一覧で i 番目を選んで前面に出し、その画面を撮る
+// 右の一覧で、左の i 番目のペインに当たる行（一覧はリポジトリごとに並ぶので、順番ではなくペインの id で引く）
+const row = async (page, i) => page.locator(`#session-list button[data-pane="${await page.locator('.pane').nth(i).getAttribute('data-id')}"]`);
+// 右の一覧で i 番目のペインを選んで前面に出し、その画面を撮る
 const cardShot = async (page, i, file) => {
-  await page.locator('#open-list button').nth(i).click();
+  await (await row(page, i)).click();
   await page.screenshot({ path: path.join(shots, file) });
 };
 // 画像をクリップボードに置く（スクリーンショットを撮った状態）
@@ -141,7 +148,7 @@ const copyImage = (page) => page.evaluate(async () => {
     await page.keyboard.press('Enter');
 
     await page.click('#add-host'); await page.fill('#h-name', 'サブPC'); await page.fill('#h-target', target); await page.click('#dlg-host button[type=submit]');
-    const remoteBtn = page.locator('#hosts .list button', { hasText: 'sample-issue-245' });
+    const remoteBtn = page.locator('#session-list button[data-tmux="sample-issue-245"]');
     await until('接続先の既存セッションが確認待ちとして出る', async () => (await remoteBtn.getAttribute('data-s')) === 'waiting');
     await remoteBtn.click();
     await until('既存セッションを開き、確認待ちになる', async () => (await status(page, 1)) === 'waiting');
@@ -171,7 +178,9 @@ const copyImage = (page) => page.evaluate(async () => {
     await page.click('#cast-toggle');
 
     await page.keyboard.press('Control+2');
-    await until('数字キーでそのセッションに切り替わる', async () => await page.locator('.pane').nth(1).evaluate((n) => n.classList.contains('focus')));
+    const second = await page.locator('#session-list button[data-pane]').nth(1).getAttribute('data-pane');
+    await until('数字キーで一覧の2番目に切り替わる', async () => (await page.locator('.pane.focus').getAttribute('data-id')) === second);
+    await (await row(page, 1)).click();
 
     await page.locator('.pane').nth(1).locator('button', { hasText: '閉じる' }).click();
     await until('接続先のペインを閉じる', async () => (await page.locator('.pane').count()) === 3);
@@ -188,8 +197,11 @@ const copyImage = (page) => page.evaluate(async () => {
     const saved = JSON.parse(fs.readFileSync(path.join(data, 'settings.json')));
     assert.equal(saved.fontSize, 14); console.log('ok 旧名の設定を引き継ぐ');
     const sid = saved.panes[0].sessionId;
+    await (await row(page, 0)).click(); // 起動直後に前面へ出るのは一覧の先頭
     await until('同じ会話を再開', async () => (await text(page, 0)).replace(/\s/g, '').includes(`--resume${sid}`));
+    await (await row(page, 1)).click(); // 裏のペインは隠れていて文字を読めない
     await until('遠隔はtmuxの続き', async () => /作業が終わりました/.test(await text(page, 1)));
+    await (await row(page, 0)).click();
     await page.locator('.pane').nth(0).locator('button', { hasText: '閉じる' }).click();
     await page.click('#c-yes');
     await until('確認してから閉じる', async () => (await page.locator('.pane').count()) === 2);
@@ -202,17 +214,38 @@ const copyImage = (page) => page.evaluate(async () => {
 
     // リポジトリで作業: 本体はそのままに、worktree を作ってそこで動く
     makeRepo(path.join(tmp, 'agent-work', 'repos', 'my-repo'));
-    await add(page, { mode: 'repo', repo: 'someone/my-repo', shot: '4-dialog-repo.png' });
+    await page.click('#new');
+    await page.locator('input[value=claude] + span').click();
+    await page.selectOption('#f-place', 'local');
+    await page.locator('input[value=repo] + span').click();
+    const options = page.locator('#repo-list [role=option]');
+    await until('リポジトリの一覧が出る', async () => (await options.count()) === 2);
+    await page.fill('#f-repo', 'my');
+    await until('打つと絞り込む', async () => (await options.count()) === 1);
+    await page.fill('#f-repo', '');
+    await page.keyboard.press('ArrowDown');
+    assert.match(await page.locator('#repo-list [aria-selected=true]').innerText(), /someone\/my-repo[\s\S]*非公開/);
+    await options.filter({ hasText: 'other-repo' }).click();
+    await options.filter({ hasText: 'my-repo' }).click();
+    assert.match(await page.locator('#f-where').innerText(), /my-repo-worktrees/);
+    await page.screenshot({ path: path.join(shots, '4-dialog-repo.png') });
+    await page.click('#dlg-new button[type=submit]');
     await until('worktree で起動', async () => /ARGS:--session-id/.test(await text(page, 3)));
     const wts = fs.readdirSync(path.join(tmp, 'agent-work', 'repos', 'my-repo-worktrees'));
     assert.equal(wts.length, 1); assert.match(wts[0], /^toban-[0-9a-f]{8}$/);
     assert.ok(fs.existsSync(path.join(tmp, 'agent-work', 'repos', 'my-repo-worktrees', wts[0], 'README.md')));
     assert.match(git('-C', path.join(tmp, 'agent-work', 'repos', 'my-repo'), 'status', '-sb'), /^## main/); console.log('ok 本体は main のまま');
+    await until('リポジトリ名の見出しにまとまる', async () => (await page.locator('#session-list h2').allInnerTexts()).includes('my-repo'));
 
     // SSH 接続先でも同じ: ~/agent-work/<名前> と ~/apps/<repo>-worktrees/toban-…
     await add(page, { place: target, mode: 'new', name: remoteName, agent: 'custom', command: 'pwd; sleep 30' });
     await until('接続先で新規フォルダ', async () => (await text(page, 4)).includes(`${rhome}/agent-work/${remoteName}`));
     makeRepo(`${rhome}/apps/${remoteName}`);
+    await page.click('#new');
+    await page.selectOption('#f-place', target);
+    await page.locator('input[value=repo] + span').click();
+    await until('接続先の一覧は偽の gh のもの', async () => (await page.locator('#repo-list [role=option]', { hasText: 'other-repo' }).count()) === 1);
+    await page.keyboard.press('Escape');
     await add(page, { place: target, mode: 'repo', repo: `someone/${remoteName}`, agent: 'custom', command: 'pwd; git status -sb; sleep 30' });
     await until('接続先で worktree', async () => new RegExp(`${rhome}/apps/${remoteName}-worktrees/toban-[0-9a-f]{8}## HEAD \\(no branch\\)`).test((await text(page, 5)).replace(/\n/g, '')));
     await page.screenshot({ path: path.join(shots, '5-new-modes.png') });
@@ -226,9 +259,13 @@ const copyImage = (page) => page.evaluate(async () => {
     // 本文に番号付きの並びがあり、作業中の表示の経過秒が動き続ける画面
     tm('new-session', '-d', '-s', 'sample-issue-246', '-c', issueDir, `printf '1. 調べる\\n2. 直す\\n'; i=0; while [ $i -lt 600 ]; do i=$((i+1)); printf '\\r✻ Running PreToolUse hook… (%ds)' $i; sleep 1; done`);
     await page.locator('#hosts button', { hasText: '更新' }).click();
-    await page.locator('#hosts .list button', { hasText: 'sample-issue-246' }).click();
+    await page.locator('#session-list button[data-tmux="sample-issue-246"]').click();
     const ip = page.locator('.pane').nth(6);
     await until('IssueDeck のペイン名', async () => (await ip.locator('.title').innerText()) === '#246 sample');
+    await until('リポジトリごとにまとまり、端末の名札が付く', async () => {
+      const g = page.locator('#session-list .group', { has: page.locator('h2', { hasText: /^sample$/ }) });
+      return (await g.locator('.name').allInnerTexts()).includes('#246') && (await g.locator('.dev').allInnerTexts()).includes('サブPC');
+    });
     await until('会話ログで確認待ちになる', async () => (await status(page, 6)) === 'waiting', 20000);
     assert.match(await ip.locator('.card-body').innerText(), /Issue 246 の計画/);
     await sleep(1500);
@@ -278,6 +315,16 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('ダイアログの間は隠れる', async () => !(await deckView()).visible);
     await page.keyboard.press('Escape');
     await until('閉じると戻る', async () => (await deckView()).visible);
+    // IssueDeck を開いたまま一覧やキー操作で選ぶと、閉じてその画面が出る
+    const deckClosed = async () => !(await deckView()).visible && await page.locator('#deck').isHidden();
+    await (await row(page, 0)).click();
+    await until('一覧で選ぶと IssueDeck が閉じる', async () => (await deckClosed()) && await page.locator('.pane').nth(0).isVisible());
+    assert.equal(await page.locator('.pane:visible').count(), 1); console.log('ok 裏のペインは見えない');
+    await page.keyboard.press('Control+Shift+D'); await until('開き直す', async () => (await deckView()).visible);
+    await page.keyboard.press('Control+Shift+B');
+    await until('まとめて指示で IssueDeck が閉じる', async () => (await deckClosed()) && await page.locator('#cast').isVisible());
+    await page.keyboard.press('Control+Shift+B');
+    await page.keyboard.press('Control+Shift+D'); await until('開き直す', async () => (await deckView()).visible);
     await page.click('#deck-close');
     await until('枠を閉じると消える', async () => !(await deckView()).visible && await page.locator('#deck').isHidden());
     fs.appendFileSync(log, JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'ok' }] } }) + '\n');

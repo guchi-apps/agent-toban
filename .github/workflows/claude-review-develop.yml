@@ -1,0 +1,43 @@
+name: Claude Code Review (develop向けPR)
+
+# develop 向け PR の機械的リスク判定・Claude レビュー・低リスク PR の自動マージ。
+# **本体は guchi-apps/issue-deck の reusable-claude-review-develop.yml で、ここは薄い caller。**
+# このファイルが無いと、共有の issue-labels が develop 向け PR をすべて「ユーザーのマージが必要」に倒す。
+#
+# merge-policy は既定の relaxed（guchi-apps のほかのリポジトリと同じ）。下の risk-paths と
+# 共有側の内蔵分（.github/workflows/** ・.env* ・.shared-context/** など）に当たっても、それだけでは
+# 止めず、Claude のレビューを必ず走らせる理由として使う。レビューが要確認・要修正と判定した PR と
+# .shared-context/ の混入は、relaxed でも人の確認に回る。
+# main へ入るのは develop からの公開 PR を人がマージしたときだけ（自動マージの対象外）。
+concurrency:
+  group: claude-review-develop-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches:
+      - develop
+
+jobs:
+  review:
+    uses: guchi-apps/issue-deck/.github/workflows/reusable-claude-review-develop.yml@workflows/v61
+    with:
+      # 触れたら必ず Claude レビューを通す（デスクトップアプリの安全・配布に関わる箇所）
+      risk-paths: |
+        ^src/main\.js$ :: プロセス起動・SSH・設定保存・通知の変更 (src/main.js)
+        ^src/preload\.js$ :: 画面へ渡す bridge（Node 機能の露出）の変更 (src/preload.js)
+        ^src/spec\.js$ :: 起動コマンドの組み立て・入力検査の変更 (src/spec.js)
+        ^src/index\.html$ :: CSP・contextIsolation など画面の安全設定の変更 (src/index.html)
+        ^src/updater\.js$ :: 自動更新の変更 (src/updater.js)
+        ^installer/ :: インストーラ（旧版の片付け等）の変更 (installer/**)
+      prompts-ref: workflows/v61
+      review-file-threshold: "5"
+      review-line-threshold: "200"
+    secrets: inherit
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: read
+      id-token: write

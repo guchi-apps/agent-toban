@@ -116,6 +116,27 @@ function buildLaunch(p, { platform = process.platform, resume = false } = {}) {
   return cmd ? { file: 'bash', args: ['-lc', cmd] } : { file: 'bash', args: ['-l'] };
 }
 
+// 自分が使える GitHub リポジトリの一覧を、GitHub CLI のログインで取る（このPCは引数で、接続先は sh で同じことをする）
+const REPO_ENDPOINT = 'user/repos?per_page=100&sort=pushed';
+const REPO_JQ = '.[] | select(.archived | not) | [.full_name, .private, .pushed_at] | @tsv';
+const REPO_LIST_ARGS = ['api', '--paginate', REPO_ENDPOINT, '--jq', REPO_JQ];
+const REPO_LIST_SCRIPT = `PATH=$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin
+command -v gh >/dev/null 2>&1 || { echo '@@NOGH'; exit 0; }
+gh ${REPO_LIST_ARGS.map(sq).join(' ')} </dev/null || exit
+echo '@@END'
+`;
+
+// 1行 = "owner/repo<TAB>非公開か<TAB>最後に push した日時"。想定外の行は捨てる
+function parseRepos(out) {
+  const list = [];
+  for (const line of String(out || '').split(/\r?\n/)) {
+    const [name, priv, pushedAt] = line.split('\t');
+    if (priv === undefined || repoOf(name) !== name) continue;
+    list.push({ name, private: priv === 'true', pushedAt: pushedAt || '' });
+  }
+  return list;
+}
+
 // 接続先の tmux セッション一覧と、それぞれの画面末尾を1回の ssh で取る。標準入力で sh に渡す
 const LIST_SCRIPT = `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin
 command -v tmux >/dev/null 2>&1 || { echo '@@NOTMUX'; exit 0; }
@@ -131,9 +152,14 @@ echo '@@END'
 // owner は tmux の名前に無いので、作業フォルダの origin から取る
 function issueOf(name, originUrl) {
   const n = String(name || '').match(/-issue-([1-9]\d{0,8})$/);
-  const m = String(originUrl || '').trim().match(/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/);
-  const repo = m && repoOf(m[1]);
+  const repo = githubRepo(originUrl);
   return n && repo ? { repo, number: Number(n[1]) } : null;
+}
+
+// git の origin が GitHub なら "owner/repo"。それ以外は null
+function githubRepo(originUrl) {
+  const m = String(originUrl || '').trim().match(/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/);
+  return (m && repoOf(m[1])) || null;
 }
 
 function parseSessions(out) {
@@ -147,7 +173,8 @@ function parseSessions(out) {
       list.push({ name, activity: Number(activity) || 0, path: path.join('|'), tail: [] });
     } else if (line.startsWith('@@O|') && list.length) {
       const s = list[list.length - 1];
-      const issue = issueOf(s.name, line.slice(4));
+      const repo = githubRepo(line.slice(4)), issue = issueOf(s.name, line.slice(4));
+      if (repo) s.repo = repo;
       if (issue) s.issue = issue;
     } else if (list.length) list[list.length - 1].tail.push(line);
   }
@@ -228,4 +255,4 @@ function remoteSaveCommand(name) {
 }
 const quotePath = (p) => (/\s/.test(p) ? `"${p}"` : p);
 
-module.exports = { pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, issueOf, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+module.exports = { pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
