@@ -306,16 +306,19 @@ test('画面の文字から画像のパスを拾う（URL の一部と画像以�
 });
 test('接続先のファイルは、絶対パスと中身を出し、無い・大きすぎるは終了コードで分ける', { skip: process.platform === 'win32' }, () => {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-'));
-  const run = (p) => execFileSync('sh', ['-c', remoteReadCommand(p)], { env: { HOME: h, PATH: process.env.PATH }, stdio: 'pipe' }).toString();
+  const run = (p) => execFileSync('sh', ['-s'], { input: remoteReadCommand(p), env: { HOME: h, PATH: process.env.PATH }, stdio: 'pipe' }).toString();
   try {
     fs.writeFileSync(path.join(h, "it's $x.txt"), 'body\n');
     assert.equal(run("~/it's $x.txt"), `${h}/it's $x.txt\nbody\n`);
+    const tricky = "a\\'; touch pwned; \\'b\\\\.txt";
+    fs.writeFileSync(path.join(h, tricky), 'tricky\n');
+    assert.equal(run(`~/${tricky}`), `${h}/${tricky}\ntricky\n`);
     assert.throws(() => run('~/nothing'), (e) => e.status === 2);
     fs.writeFileSync(path.join(h, 'big'), ''); fs.truncateSync(path.join(h, 'big'), 50 * 1024 * 1024 + 1);
     assert.throws(() => run(`${h}/big`), (e) => e.status === 3);
     // 相対パスは tmux のペインが今いるフォルダから。分からなければ起動したフォルダから
     fs.mkdirSync(path.join(h, 'sub')); fs.writeFileSync(path.join(h, 'sub/r.txt'), 'sub\n');
-    const rel = (tmux, cur) => execFileSync('sh', ['-c', `tmux() { ${cur}; }\n${remoteReadCommand('./r.txt', { tmux, dir: '~/sub' }).replace(/^sh -c /, 'eval ')}`], { env: { HOME: h, PATH: process.env.PATH } }).toString();
+    const rel = (tmux, cur) => execFileSync('sh', ['-s'], { input: `tmux() { ${cur}; }\n${remoteReadCommand('./r.txt', { tmux, dir: '~/sub' })}`, env: { HOME: h, PATH: process.env.PATH } }).toString();
     assert.equal(rel(undefined, 'false'), `${h}/sub/r.txt\nsub\n`);
     assert.match(remoteReadCommand('./r.txt', { tmux: 'a', dir: '~' }), /pane_current_path/);
     assert.throws(() => remoteReadCommand('relative'));
