@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
-const { buildLaunch, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE } = require('./spec');
+const { buildLaunch, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS } = require('./spec');
 const { createUpdater } = require('./updater');
 
 if (process.env.AGENT_TOBAN_DATA) app.setPath('userData', process.env.AGENT_TOBAN_DATA);
@@ -238,6 +238,36 @@ ipcMain.handle('dialog:dir', async (_e, current) => {
   return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.on('clipboard:write', (_e, t) => clipboard.writeText(String(t)));
+ipcMain.on('clipboard:paste', () => win?.webContents.paste());
+
+// 貼り付けた画像・ファイルを、エージェントが動いている側に保存して、端末に貼るパスを返す
+const pasteDir = () => path.join(app.getPath('temp'), 'agent-toban-paste');
+function saveLocal(name, data) {
+  const dir = pasteDir();
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const f of fs.readdirSync(dir).filter((x) => x.startsWith(PASTE_PREFIX))) {
+    try { if (Date.now() - fs.statSync(path.join(dir, f)).mtimeMs > PASTE_KEEP_DAYS * 86400000) fs.unlinkSync(path.join(dir, f)); } catch { /* 消せなければ次の機会に */ }
+  }
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, data, { mode: 0o600 });
+  return file;
+}
+const saveRemote = (host, name, data) => new Promise((resolve, reject) => {
+  const args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), remoteSaveCommand(name)];
+  const child = execFile(sshPath(), args, { timeout: 120000, windowsHide: true }, (err, stdout, stderr) => {
+    if (!err && stdout) return resolve(stdout);
+    reject(new Error(sshError(stderr) || (err?.killed ? '接続先への転送が2分で終わりませんでした。' : err?.message || '接続先に保存できませんでした。')));
+  });
+  child.stdin.on('error', () => {}); // 接続失敗時の EPIPE。原因は stderr で伝える
+  child.stdin.end(data);
+});
+ipcMain.handle('paste:save', async (_e, pane, original, bytes) => {
+  const data = Buffer.from(bytes);
+  if (data.length > PASTE_MAX_BYTES) throw new Error('20MB より大きいファイルは貼り付けられません。');
+  const name = pasteName(original, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  return quotePath(pane.place === 'ssh' ? await saveRemote(pane.host, name, data) : saveLocal(name, data));
+});
+
 ipcMain.on('notify', (_e, id, title, body) => {
   if (!win || win.isFocused()) return;
   win.flashFrame(true);

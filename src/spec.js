@@ -208,4 +208,24 @@ function transcriptScript({ sessionId, dir } = {}) {
 }
 const TRANSCRIPT_BYTES = 512 * 1024;
 
-module.exports = { issueOf, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+/* ---------- 貼り付けた画像・ファイルの保存 ---------- */
+// このアプリが作ったファイルだけを消せるよう、名前は必ず PASTE_PREFIX で始める。
+// パスをそのまま端末へ貼るので、空白や記号は名前に残さない
+const PASTE_PREFIX = 'toban-paste-';
+const PASTE_NAME_RE = /^toban-paste-[A-Za-z0-9_-]+(\.[A-Za-z0-9]+)?$/;
+const PASTE_MAX_BYTES = 20 * 1024 * 1024;
+const PASTE_KEEP_DAYS = 7;
+function pasteName(original, unique) {
+  const m = String(original || '').match(/^(.*?)(?:\.([A-Za-z0-9]{1,10}))?$/s);
+  const stem = m[1].replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  return `${PASTE_PREFIX}${unique}${stem ? `-${stem}` : ''}${m[2] ? `.${m[2].toLowerCase()}` : ''}`;
+}
+// 接続先で標準入力の中身を保存し、できたファイルの絶対パスを出すコマンド
+function remoteSaveCommand(name) {
+  if (!PASTE_NAME_RE.test(name)) throw new Error(`保存するファイル名が正しくありません: ${name}`);
+  const script = `umask 077; d="$HOME/.cache/agent-toban"; mkdir -p "$d" || exit 1; find "$d" -type f -name '${PASTE_PREFIX}*' -mtime +${PASTE_KEEP_DAYS} -exec rm -f {} + 2>/dev/null; cat > "$d/${name}" && printf %s "$d/${name}"`;
+  return `sh -c ${sq(script)}`;
+}
+const quotePath = (p) => (/\s/.test(p) ? `"${p}"` : p);
+
+module.exports = { pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, issueOf, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

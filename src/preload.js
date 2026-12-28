@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('bridge', {
   onDeckError: (f) => ipc.on('deck:error', (_e, m) => f(m)),
   pickDir: (cur) => ipc.invoke('dialog:dir', cur),
   copy: (t) => ipc.send('clipboard:write', t),
+  paste: () => ipc.send('clipboard:paste'),
+  saveFile: (pane, name, bytes) => ipc.invoke('paste:save', pane, name, bytes),
   notify: (id, t, b) => ipc.send('notify', id, t, b),
   checkUpdate: () => ipc.send('update:check'),
   installUpdate: () => ipc.invoke('update:install'),

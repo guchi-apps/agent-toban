@@ -141,3 +141,30 @@ test('接続先の一覧と会話ログのスクリプトは sh として動く'
     assert.equal(execFileSync('sh', ['-c', transcriptScript({ dir: path.join(h, 'none') })], { env: { PATH: process.env.PATH, HOME: h } }).toString(), '');
   } finally { fs.rmSync(h, { recursive: true, force: true }); }
 });
+
+test('貼り付けたファイルの名前は、そのままパスに使える形にする', () => {
+  const { pasteName, remoteSaveCommand, quotePath } = require('../src/spec');
+  assert.equal(pasteName('image.PNG', '1-ab'), 'toban-paste-1-ab-image.png');
+  assert.equal(pasteName("画面 $(rm -rf ~)';.png", '1-ab'), 'toban-paste-1-ab-rm--rf.png');
+  assert.equal(pasteName('', '1-ab'), 'toban-paste-1-ab');
+  assert.equal(pasteName('../../.ssh/authorized_keys', '1-ab'), 'toban-paste-1-ab-ssh-authorized_keys');
+  assert.equal(quotePath('C:\\Users\\a b\\x.png'), '"C:\\Users\\a b\\x.png"');
+  assert.throws(() => remoteSaveCommand('toban-paste-1;reboot'));
+  assert.throws(() => remoteSaveCommand('../x'));
+});
+
+test('接続先の保存コマンドは、中身を保存して絶対パスを出し、古い添付だけを消す', { skip: process.platform === 'win32' }, () => {
+  const { execFileSync } = require('node:child_process');
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { remoteSaveCommand } = require('../src/spec');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toban home-'));
+  const dir = path.join(home, '.cache', 'agent-toban');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of ['toban-paste-old.png', 'keep.txt']) { fs.writeFileSync(path.join(dir, f), 'x'); fs.utimesSync(path.join(dir, f), 0, 0); }
+  const data = Buffer.from([0, 255, 10, 13, 39]);
+  const out = execFileSync('sh', ['-c', remoteSaveCommand('toban-paste-1-ab.png')], { input: data, env: { ...process.env, HOME: home } }).toString();
+  assert.equal(out, path.join(dir, 'toban-paste-1-ab.png'));
+  assert.deepEqual(fs.readFileSync(out), data);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['keep.txt', 'toban-paste-1-ab.png']);
+  fs.rmSync(home, { recursive: true, force: true });
+});

@@ -34,8 +34,10 @@
   </div>
   <form id="cast" hidden>
     <div id="cast-targets"></div>
+    <div id="cast-files"></div>
+    <p class="error" id="cast-error" role="alert"></p>
     <div class="cast-row">
-      <textarea id="cast-text" rows="2" placeholder="選んだエージェントに同じ指示を送る（Ctrl+Enterで送信）" aria-label="まとめて送る指示"></textarea>
+      <textarea id="cast-text" rows="2" placeholder="選んだエージェントに同じ指示を送る（Ctrl+Enterで送信・画像はCtrl+Vで添付）" aria-label="まとめて送る指示"></textarea>
       <button class="primary" type="submit">送信</button>
     </div>
   </form>
