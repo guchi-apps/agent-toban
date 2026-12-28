@@ -190,7 +190,7 @@ ipcMain.handle('transcript:pending', async (_e, pane) => {
 });
 
 /* ---------- IssueDeck の埋め込み ----------
- * 右の枠に IssueDeck を開く。ログインは専用の保存領域（persist:issuedeck）に残る。
+ * 左の画面に IssueDeck を開く。ログインは専用の保存領域（persist:issuedeck）に残る。
  * Toban の画面（renderer）とは別の WebContents で、Toban 側の bridge やファイルには触れない。
  * 新しいウィンドウを開くリンクは既定のブラウザへ回す */
 let deck = null;

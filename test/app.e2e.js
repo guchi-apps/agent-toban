@@ -145,7 +145,9 @@ const cardShot = async (page, i, file) => {
     assert.equal(saved.fontSize, 14); console.log('ok 旧名の設定を引き継ぐ');
     const sid = saved.panes[0].sessionId;
     await until('同じ会話を再開', async () => (await text(page, 0)).replace(/\s/g, '').includes(`--resume${sid}`));
+    await page.locator('#open-list button').nth(1).click(); // 裏のペインは隠れていて文字を読めない
     await until('遠隔はtmuxの続き', async () => /作業が終わりました/.test(await text(page, 1)));
+    await page.locator('#open-list button').nth(0).click();
     await page.locator('.pane').nth(0).locator('button', { hasText: '閉じる' }).click();
     await page.click('#c-yes');
     await until('確認してから閉じる', async () => (await page.locator('.pane').count()) === 2);
@@ -234,6 +236,16 @@ const cardShot = async (page, i, file) => {
     await until('ダイアログの間は隠れる', async () => !(await deckView()).visible);
     await page.keyboard.press('Escape');
     await until('閉じると戻る', async () => (await deckView()).visible);
+    // IssueDeck を開いたまま一覧やキー操作で選ぶと、閉じてその画面が出る
+    const deckClosed = async () => !(await deckView()).visible && await page.locator('#deck').isHidden();
+    await page.locator('#open-list button').nth(0).click();
+    await until('一覧で選ぶと IssueDeck が閉じる', async () => (await deckClosed()) && await page.locator('.pane').nth(0).isVisible());
+    assert.equal(await page.locator('.pane:visible').count(), 1); console.log('ok 裏のペインは見えない');
+    await page.keyboard.press('Control+Shift+D'); await until('開き直す', async () => (await deckView()).visible);
+    await page.keyboard.press('Control+Shift+B');
+    await until('まとめて指示で IssueDeck が閉じる', async () => (await deckClosed()) && await page.locator('#cast').isVisible());
+    await page.keyboard.press('Control+Shift+B');
+    await page.keyboard.press('Control+Shift+D'); await until('開き直す', async () => (await deckView()).visible);
     await page.click('#deck-close');
     await until('枠を閉じると消える', async () => !(await deckView()).visible && await page.locator('#deck').isHidden());
     fs.appendFileSync(log, JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'ok' }] } }) + '\n');

@@ -1,6 +1,6 @@
 # Agent Toban
 
-複数の AI エージェント（Claude Code / Codex / Gemini / 任意のコマンド）を1つの画面に並べて動かす Windows デスクトップアプリ。
+複数の AI エージェント（Claude Code / Codex / Gemini / 任意のコマンド）を1つの画面でまとめて扱う Windows デスクトップアプリ。右の一覧で選んだ1つを、左に大きく表示する。
 このPCのエージェントと、SSH 接続先の tmux で動いているエージェントを同じ画面で扱う。
 
 ## 入れ方
@@ -11,7 +11,7 @@
 
 ## 更新
 
-起動時と4時間おきに新しい版を確認し、裏でダウンロードする。準備ができると画面上部に「再起動して◯◯に更新」が出るので、都合のよいときに押す。押すまでは何も変わらない。左下の「更新を確認」ですぐに確認もできる。
+起動時と4時間おきに新しい版を確認し、裏でダウンロードする。準備ができると画面上部に「再起動して◯◯に更新」が出るので、都合のよいときに押す。押すまでは何も変わらない。右の一覧の下にある「更新を確認」ですぐに確認もできる。
 
 設定は `%APPDATA%\Agent Toban\settings.json` にあり、更新しても残る。
 
@@ -43,10 +43,10 @@
 SSH 接続先の一覧で、tmux 名が `<repo>-issue-<番号>` のセッションは IssueDeck のものとして扱う（owner は作業フォルダの `origin` から取る）。開くとペイン名が `#<番号> <repo>` になる。
 
 - IssueDeck のセッションの計画・質問は、フックが IssueDeck の返事を待つあいだ端末に選択肢を出さない。そこで作業フォルダの会話ログを10秒ごとに読み、答え待ちなら「確認待ち」にしてカードに中身を出す
-- 答えるのは IssueDeck の画面。「IssueDeck で答える」で、右の枠に `<IssueDeck>/issues/<owner>/<repo>/<番号>` を開く。IssueDeck の回答の受け口はログインした本人だけが使えるもので、Toban から代わりに送ることはしない
-- 右の枠はサイドバーの「IssueDeck を開く」（Ctrl+Shift+D）でも開ける。ログインは Toban 専用の保存領域に残るので、初回だけ IssueDeck にログインする。新しいウィンドウを開くリンクはいつものブラウザで開く
+- 答えるのは IssueDeck の画面。「IssueDeck で答える」で、左の画面に `<IssueDeck>/issues/<owner>/<repo>/<番号>` を開く。IssueDeck の回答の受け口はログインした本人だけが使えるもので、Toban から代わりに送ることはしない
+- IssueDeck は右の一覧の「IssueDeck を開く」（Ctrl+Shift+D）でも開ける。開いている間にエージェントを選ぶ・追加する・「まとめて指示」を開くと、IssueDeck は閉じてその画面に戻る。ログインは Toban 専用の保存領域に残るので、初回だけ IssueDeck にログインする。新しいウィンドウを開くリンクはいつものブラウザで開く
 - IssueDeck で「端末で答える」を選ぶと端末に選択肢が出て、いつものボタンで答えられる
-- IssueDeck の URL は初めて開くときに聞く（枠の「場所」で変えられる。設定ファイルの `issueDeckUrl`）
+- IssueDeck の URL は初めて開くときに聞く（IssueDeck の上の「場所」で変えられる。設定ファイルの `issueDeckUrl`）
 
 ## キー操作
 
@@ -54,9 +54,8 @@ SSH 接続先の一覧で、tmux 名が `<repo>-issue-<番号>` のセッショ�
 | --- | --- |
 | Ctrl+Shift+N | エージェントを追加 |
 | Ctrl+1〜9 / Ctrl+Tab | ペインを切り替え |
-| Ctrl+Shift+M | 拡大 / 戻す |
 | Ctrl+Shift+B | まとめて指示 |
-| Ctrl+Shift+D | IssueDeck の枠を開く / 閉じる |
+| Ctrl+Shift+D | IssueDeck を開く / 閉じる |
 | Shift+Enter | 改行 |
 | Ctrl+C | 選択中はコピー、それ以外は中断 |
 
