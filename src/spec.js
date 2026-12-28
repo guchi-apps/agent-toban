@@ -179,6 +179,18 @@ done
 echo '@@END'
 `;
 
+// 接続先のセッションを終了する（標準入力で sh に渡す）。もう無ければ成功扱い。
+// tmux が見つからないときは、止まったと誤解させないよう失敗にする
+function endSessionScript(name) {
+  if (!TMUX_RE.test(name || '')) throw new Error(`tmux のセッション名に使えない文字があります: ${name}`);
+  const t = sq('=' + name);
+  return `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin
+command -v tmux >/dev/null 2>&1 || { echo '接続先に tmux が見つかりません。' >&2; exit 1; }
+tmux -u has-session -t ${t} 2>/dev/null || exit 0
+tmux -u kill-session -t ${t}
+`;
+}
+
 // IssueDeck が起こしたセッション（tmux 名が "<repo>-issue-<番号>"）なら、どの Issue かを返す。
 // owner は tmux の名前に無いので、作業フォルダの origin から取る
 function issueOf(name, originUrl) {
@@ -286,4 +298,4 @@ function remoteSaveCommand(name) {
 }
 const quotePath = (p) => (/\s/.test(p) ? `"${p}"` : p);
 
-module.exports = { pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+module.exports = { endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

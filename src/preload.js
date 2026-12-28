@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('bridge', {
   kill: (id) => ipc.invoke('pty:kill', id),
   repoOf: (dir) => ipc.invoke('repo:of', dir),
   listRemote: (host) => ipc.invoke('remote:list', host),
+  endRemote: (host, name) => ipc.invoke('remote:end', host, name),
   listRepos: (host) => ipc.invoke('repos:list', host),
   pending: (pane) => ipc.invoke('transcript:pending', pane),
   deckOpen: (url) => ipc.invoke('deck:open', url),

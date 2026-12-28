@@ -190,6 +190,19 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('接続先のペインを閉じる', async () => (await page.locator('.pane').count()) === 3);
     assert.match(tm('ls'), /sample-issue-245/); console.log('ok 閉じてもtmuxは残る');
 
+    // 終了する: 確認してから、接続先のセッションごと終わらせる。キャンセルすれば何も起きない
+    const gone = `toban-e2e-end-${process.pid}`;
+    tm('new-session', '-d', '-s', gone, '-c', proj, `${bin}/claude`);
+    await page.locator('#hosts button', { hasText: '更新' }).click();
+    await page.locator(`#session-list button[data-tmux="${gone}"]`).click();
+    await until('終了するセッションを開く', async () => (await page.locator('.pane').count()) === 4);
+    const endBtn = page.locator('.pane').nth(3).locator('button', { hasText: '終了する' });
+    await endBtn.click(); await page.click('#dlg-confirm button[value=no]');
+    assert.ok(tm('ls').includes(gone)); assert.equal(await page.locator('.pane').count(), 4);
+    await endBtn.click(); await page.click('#c-yes');
+    await until('終了するとペインが消える', async () => (await page.locator('.pane').count()) === 3);
+    await until('接続先のセッションも終わる', async () => !tm('ls').includes(gone));
+
     await add(page, { agent: 'custom', command: 'no-such-cmd' });
     await until('見つからないコマンドの案内', async () => /見つかりません/.test(await page.locator('.pane').nth(3).locator('.over').innerText()));
     await page.locator('.pane').nth(3).locator('button', { hasText: '閉じる' }).click();
@@ -206,9 +219,9 @@ const copyImage = (page) => page.evaluate(async () => {
     await (await row(page, 1)).click(); // 裏のペインは隠れていて文字を読めない
     await until('遠隔はtmuxの続き', async () => /作業が終わりました/.test(await text(page, 1)));
     await (await row(page, 0)).click();
-    await page.locator('.pane').nth(0).locator('button', { hasText: '閉じる' }).click();
+    await page.locator('.pane').nth(0).locator('button', { hasText: '終了する' }).click();
     await page.click('#c-yes');
-    await until('確認してから閉じる', async () => (await page.locator('.pane').count()) === 2);
+    await until('確認してから終了する', async () => (await page.locator('.pane').count()) === 2);
 
     // 新しく作る: 置き場の下にフォルダができて、そこで動く
     await add(page, { mode: 'new', name: 'tool-a' });

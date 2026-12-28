@@ -43,11 +43,15 @@ main { order: 1; display: flex; flex-direction: column; min-width: 0; min-height
 .pane header .st { font-size: 12px; color: var(--dim); white-space: nowrap; }
 .pane header button { background: none; padding: 4px 8px; font-size: 12px; color: var(--dim); }
 .pane header button:hover { background: rgb(255 255 255 / .1); color: var(--ink); }
+.pane header button.end { color: var(--ink); background: rgb(255 255 255 / .08); }
+.pane header button.end:hover { background: rgb(255 255 255 / .16); }
 .pane header input { width: 14em; background: var(--screen); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 2px 7px; color: var(--ink); }
 .pane[data-s=waiting] { border-color: var(--wait); box-shadow: 0 0 0 1px var(--wait); }
 .pane[data-s=waiting] header { background: var(--wait); color: #2a1d00; }
 .pane[data-s=waiting] header :is(.where, .st, button) { color: #50390a; }
 .pane[data-s=waiting] header button:hover { background: rgb(0 0 0 / .12); color: #2a1d00; }
+.pane[data-s=waiting] header button.end { color: #2a1d00; background: rgb(0 0 0 / .1); }
+.pane[data-s=waiting] header button.end:hover { background: rgb(0 0 0 / .2); }
 .pane[data-s=waiting] .lamp { background: #2a1d00; box-shadow: none; }
 .pane[data-s=done] header .st { color: var(--ink); font-weight: 700; }
 .pane[data-s=stopped] header .st { color: var(--stop); }
