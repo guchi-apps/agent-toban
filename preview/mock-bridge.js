@@ -8,7 +8,7 @@
   const intro = `${b}Claude Code${r} ${d}（見本）${r}\r\n\r\n`;
   const pane = (id, title, agent, place, dir, more) => ({ id, title, agent, place: place ? 'ssh' : 'local', host: place, dir, tmux: id, sessionId: id, ...more });
   const panes = [
-    pane('wait', '予約サイト #12', 'claude', 'me@subpc', '~/apps/booking', { repo: 'example/booking' }),
+    pane('wait', '予約サイト #12', 'claude', 'me@subpc', '~/apps/booking', { repo: 'example/booking', model: 'opus', effort: 'high' }),
     pane('plan', '#56 blog', 'shell', 'me@subpc', '~/apps/blog-worktrees/issue-56', { attach: true, tmux: 'blog-issue-56', issue: { repo: 'example/blog', number: 56 } }),
     pane('busy', 'tools · Claude Code', 'claude', 'me@subpc', '~/apps/tools', { repo: 'example/tools' }),
     pane('done', 'booking · Codex', 'codex', '', 'D:\\work\\booking'),
@@ -26,7 +26,7 @@
     },
     done: () => {
       onData('done', `> 12月分を集計して\r\n\r\n• Working (8s • esc to interrupt)`);
-      setTimeout(() => onData('done', `\r\x1b[K• 12月分を集計し、summary.csv に保存しました。\r\n\r\n  食費      48,210円\r\n  光熱費    17,935円\r\n\r\n› `), 2000);
+      setTimeout(() => onData('done', `\r\x1b[K• 12月分を集計し、summary.csv に保存しました。\r\n\r\n  食費      48,210円\r\n  光熱費    17,935円\r\n\r\n  \x1b]8;;file://pc/D:/work/booking/report/chart.svg\x1b\\\x1b[4;34mグラフを開く\x1b[0m\x1b]8;;\x1b\\　report/chart.svg\r\n\r\n› `), 2000);
     },
     idle: () => onData('idle', `${b}Gemini${r} ${d}（見本）${r}\r\n\r\n何をしますか？\r\n> `),
     stop: () => { onData('stop', '120 / 340 件を変換しました\r\nエラー: 空き容量が足りません\r\n'); setTimeout(() => onExit('stop', 1), 300); },
@@ -37,6 +37,9 @@
     plan: { kind: 'plan', tool: 'ExitPlanMode', plan: '# 記事一覧のページ送り\n\n1. 一覧の取得を20件ずつに分ける\n2. 「もっと見る」ボタンを付ける\n3. 既存のテストに件数の確認を足す\n\n懸念: 下書きの記事を数えないようにする' },
   };
   const tail = { ask: ['Do you want to proceed?', '❯ 1. Yes'], run: ['✻ Pondering… (12s · ↓ 1k tokens)'], none: ['> '] };
+  // 端末のリンクから開くファイルの見本（画像は架空の図）
+  const chart = '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 600 400"><rect width="600" height="400" fill="#f4f1ea"/>'
+    + [120, 190, 150, 260, 210, 300].map((h, i) => `<rect x="${50 + i * 88}" y="${350 - h}" width="56" height="${h}" fill="#5f8f74"/>`).join('') + '<rect x="30" y="350" width="540" height="3" fill="#39414e"/></svg>';
   const ago = (days) => new Date(Date.now() - days * 86400000).toISOString();
   const repos = [['example/booking', true, 0.1], ['example/tools', true, 1], ['example-team/shop', false, 3], ['example/blog', false, 6], ['example/docs', false, 9], ['example/dotfiles', false, 40]]
     .map(([name, priv, days]) => ({ name, private: priv, pushedAt: ago(days) }));
@@ -45,8 +48,9 @@
     listRepos: async (h) => (h === 'me@macmini' ? { reason: 'auth', error: 'To get started with GitHub CLI, please run:  gh auth login' } : { repos }),
     load: async () => ({
       home: 'C:\\Users\\me', workRoot: 'C:\\Users\\me\\agent-work', sep: '\\', version: '1.2.3', update: { state: empty ? 'latest' : 'ready', version: '1.3.0' },
-      data: { hosts: [{ name: 'サブPC', target: 'me@subpc' }, { name: 'Mac mini', target: 'me@macmini' }], panes: empty ? [] : panes, columns: 0, fontSize: 13, recent: [{ place: 'local', dir: 'D:\\work\\kakeibo' }], recentRepos: ['example/blog'], issueDeckUrl: 'https://issuedeck.example.com' },
+      data: { hosts: [{ name: 'サブPC', target: 'me@subpc' }, { name: 'Mac mini', target: 'me@macmini' }], panes: empty ? [] : panes, columns: 0, fontSize: 13, recent: [{ place: 'local', dir: 'D:\\work\\kakeibo' }], recentRepos: ['example/blog'], lastNew: { options: { claude: { model: 'opus', effort: 'high' } } }, issueDeckUrl: 'https://issuedeck.example.com' },
     }),
+    readFile: async (_p, file) => ({ path: file, data: new TextEncoder().encode(chart) }), saveAs: async (name) => `C:\\Users\\me\\Downloads\\${name}`,
     save: async () => {}, resize() {}, copy() {}, paste() {},
     saveFile: async (_p, name) => `/tmp/agent-toban-paste/toban-paste-sample-${name}`, notify() {}, onFocusPane() {}, checkUpdate: () => onUpdate({ state: 'latest' }), installUpdate: async () => true,
     start: async (id) => { setTimeout(() => (script[id] || (() => onData(id, `${intro}> `)))(), 50); },

@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
-const { buildLaunch, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript, issueTitleScript } = require('./spec');
+const { buildLaunch, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript, issueTitleScript, limiter, remoteReadCommand, FILE_MAX_BYTES } = require('./spec');
+const { fileTarget } = require('./links');
 const { createUpdater } = require('./updater');
 
 if (process.env.AGENT_TOBAN_DATA) app.setPath('userData', process.env.AGENT_TOBAN_DATA);
@@ -164,13 +165,15 @@ ipcMain.handle('remote:end', (_e, host, name) => new Promise((resolve) => {
 }));
 
 // Issue の見出し。取れなければ null（一覧は番号だけになる）
-ipcMain.handle('issue:title', (_e, host, issue) => new Promise((resolve) => {
+// 一覧は Issue の数だけまとめて聞いてくるので、SSH 接続は同時に3本までにする
+const titleSlot = limiter(3);
+ipcMain.handle('issue:title', (_e, host, issue) => titleSlot(() => new Promise((resolve) => {
   let args, script;
   try { args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), 'sh -s']; script = issueTitleScript(issue); } catch { return resolve(null); }
   const child = execFile(sshPath(), args, { timeout: 20000, windowsHide: true }, (err, stdout) => resolve(err ? null : stdout.trim() || null));
   child.stdin.on('error', () => {});
   child.stdin.end(script);
-}));
+})));
 
 // 選択肢に出すリポジトリの一覧。host が無ければこのPCの gh、あれば接続先の gh で取る。
 // 取れない理由は reason（nogh / auth / other）で返し、画面が案内を出し分ける
@@ -319,6 +322,40 @@ ipcMain.handle('paste:save', async (_e, pane, original, bytes) => {
   if (data.length > PASTE_MAX_BYTES) throw new Error('20MB より大きいファイルは貼り付けられません。');
   const name = pasteName(original, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   return quotePath(pane.place === 'ssh' ? await saveRemote(pane.host, name, data) : saveLocal(name, data));
+});
+
+// 端末のリンクから開くファイル。エージェントが動いている側から読むだけで、OS で開いたり実行したりはしない
+const READ_ERRORS = { 2: 'ファイルが見つかりません。', 3: '50MB より大きいファイルは開けません。', 4: 'ファイルを読む権限がありません。' };
+async function readLocal(target) {
+  const file = path.resolve(target.replace(/^~(?=$|[\\/])/, () => os.homedir()));
+  const st = await fs.promises.stat(file).catch((e) => { throw new Error(`${READ_ERRORS[e.code === 'EACCES' ? 4 : 2]}\n${file}`); });
+  if (!st.isFile()) throw new Error(`${READ_ERRORS[2]}\n${file}`);
+  if (st.size > FILE_MAX_BYTES) throw new Error(READ_ERRORS[3]);
+  return { path: file, data: await fs.promises.readFile(file).catch(() => { throw new Error(READ_ERRORS[4]); }) };
+}
+const readRemote = (pane, target) => new Promise((resolve, reject) => {
+  const args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(pane.host), 'sh -s'];
+  const script = remoteReadCommand(target, pane);
+  const child = execFile(sshPath(), args, { timeout: 120000, windowsHide: true, encoding: 'buffer', maxBuffer: FILE_MAX_BYTES + 65536 }, (err, stdout, stderr) => {
+    if (err) return reject(new Error((err.code === 2 && stderr.length ? `${READ_ERRORS[2]}\n${sshError(stderr.toString())}` : READ_ERRORS[err.code]) || sshError(stderr.toString()) || (err.killed ? '接続先からの取得が2分で終わりませんでした。' : err.message)));
+    const nl = stdout.indexOf(10);
+    resolve({ path: stdout.subarray(0, nl).toString(), data: stdout.subarray(nl + 1) });
+  });
+  child.stdin.on('error', () => {}); // 接続失敗時の EPIPE。原因は stderr で伝える
+  child.stdin.end(script);
+});
+ipcMain.handle('file:read', (_e, pane, target) => {
+  const ssh = pane.place === 'ssh';
+  const p = fileTarget(target, ssh ? '.' : pane.dir);
+  if (!p || p !== target) throw new Error('このパスは開けません。');
+  return ssh ? readRemote(pane, p) : readLocal(p);
+});
+ipcMain.handle('file:save', async (_e, name, bytes) => {
+  const safe = String(name).split(/[\\/]/).pop().replace(/[<>:"|?*\x00-\x1f]/g, '_') || 'file';
+  const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), safe) });
+  if (r.canceled || !r.filePath) return null;
+  await fs.promises.writeFile(r.filePath, Buffer.from(bytes));
+  return r.filePath;
 });
 
 ipcMain.on('notify', (_e, id, title, body) => {

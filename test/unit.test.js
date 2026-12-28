@@ -1,7 +1,8 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
-const { parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, endSessionScript, issueTitleScript } = require('../src/spec');
+const { parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, endSessionScript, issueTitleScript, limiter, remoteReadCommand } = require('../src/spec');
+const { fileTarget, findPaths, imageType } = require('../src/links');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
 const { classify, choices, confirmText, agentTitle } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
@@ -10,6 +11,18 @@ test('Windowsでは cmd.exe 経由で起動し、再開時は同じ会話を開�
   const p = { agent: 'claude', place: 'local', sessionId: id };
   assert.deepEqual(buildLaunch(p, { platform: 'win32' }), { file: 'cmd.exe', args: `/d /s /c "claude --session-id ${id}"` });
   assert.match(buildLaunch(p, { platform: 'win32', resume: true }).args, /--resume 1111/);
+});
+test('モデルとエフォートの指定を、種類ごとのオプションにして渡す', () => {
+  const cmd = (p, o) => buildLaunch({ place: 'local', ...p }, { platform: 'linux', ...o }).args[1];
+  const claude = { agent: 'claude', sessionId: id, model: 'opus', effort: 'high' };
+  assert.equal(cmd(claude), `claude --session-id ${id} --model opus --effort high`);
+  assert.equal(cmd(claude, { resume: true }), `claude --resume ${id} --model opus --effort high`);
+  assert.equal(cmd({ agent: 'codex', model: 'gpt-x', effort: 'low' }), 'codex --model gpt-x -c model_reasoning_effort=low');
+  assert.equal(cmd({ agent: 'codex', effort: 'low' }, { resume: true }), 'codex resume -c model_reasoning_effort=low');
+  assert.equal(cmd({ agent: 'gemini', model: 'pro', effort: 'low' }), 'gemini --model pro');
+  assert.equal(cmd({ agent: 'claude', model: 'opus[1m]' }), 'claude --model "opus[1m]"');
+  for (const model of ['a b', 'a;ls', '$(ls)', 'a&b', '"x', '-x', 'a\nb', '%PATH%']) assert.throws(() => cmd({ agent: 'claude', model }), /モデル名/);
+  assert.throws(() => cmd({ agent: 'claude', effort: 'low;ls' }), /エフォート/);
 });
 test('一度確かめた接続先のセッションは、作り直さずにつなぐ', () => {
   const p = { place: 'ssh', host: 'me@host', tmux: 'toban-claude-1a2b3c', agent: 'claude', dir: '~' };
@@ -27,8 +40,8 @@ test('SSH先のコマンドは引用符が入れ子でも sh として正しい'
   const p = { agent: 'custom', command: `echo 'a b' "$X"`, place: 'ssh', host: 'u@h', tmux: `x y`, dir: `~/it's here` };
   const cmd = buildLaunch(p, { platform: 'win32' }).args.at(-1);
   const out = execFileSync('sh', ['-c', `tmux() { printf '%s\\n' "$@"; }\n${cmd.replace(/^PATH=\S+ /, '')}`], { env: { HOME: '/H', PATH: process.env.PATH } }).toString().split('\n');
-  assert.deepEqual(out.slice(0, 7), ['-u', 'new-session', '-A', '-s', 'x y', '-c', `/H/it's here`]);
-  assert.equal(out[7], `exec $SHELL -lic 'echo '\\''a b'\\'' "$X"'`);
+  assert.deepEqual(out.slice(0, 8), ['-u', '-Thyperlinks', 'new-session', '-A', '-s', 'x y', '-c', `/H/it's here`]);
+  assert.equal(out[8], `exec $SHELL -lic 'echo '\\''a b'\\'' "$X"'`);
 });
 test('ssh のオプションに化ける接続先や不正な名前は拒否する', () => {
   for (const host of ['-oProxyCommand=x', 'a b', '', 'u@h;ls']) assert.throws(() => buildLaunch({ agent: 'shell', place: 'ssh', host, tmux: 'a' }));
@@ -75,10 +88,10 @@ test('SSH先の準備: tmux の前に sh で実行され、作業用コピーが
   const out = run({ prep: 'worktree', repo: 'a/b', dir: '~/apps/b-worktrees/toban-1' });
   assert.equal(out, ['リポジトリを準備しています…', 'git clone https://github.com/a/b.git /nonexistent-home/apps/b',
     'git -C /nonexistent-home/apps/b fetch -q origin', 'git -C /nonexistent-home/apps/b worktree add -q --detach /nonexistent-home/apps/b-worktrees/toban-1 origin/HEAD',
-    'tmux -u new-session -A -s t -c /nonexistent-home/apps/b-worktrees/toban-1', ''].join('\n'));
+    'tmux -u -Thyperlinks new-session -A -s t -c /nonexistent-home/apps/b-worktrees/toban-1', ''].join('\n'));
   // 既にある（再接続・再開）なら準備は飛ばす
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-')); fs.mkdirSync(path.join(h, 'apps/b-worktrees/toban-1'), { recursive: true });
-  try { assert.match(run({ prep: 'worktree', repo: 'a/b', dir: '~/apps/b-worktrees/toban-1' }, '', h), /^tmux -u new-session[^\n]*\n$/); }
+  try { assert.match(run({ prep: 'worktree', repo: 'a/b', dir: '~/apps/b-worktrees/toban-1' }, '', h), /^tmux -u -Thyperlinks new-session[^\n]*\n$/); }
   finally { fs.rmSync(h, { recursive: true, force: true }); }
   // git が失敗したら tmux は起こさない
   assert.throws(() => run({ prep: 'worktree', repo: 'a/b', dir: '~/apps/b-worktrees/toban-1' }, 'git() { return 1; };'));
@@ -258,4 +271,56 @@ test('接続先の一覧のスクリプトが、タイトルと最初の指示�
 test('Issue の見出しを読むコマンドは、指定を検査してから組み立てる', () => {
   assert.match(issueTitleScript({ repo: 'example/blog', number: 56 }), /gh api 'repos\/example\/blog\/issues\/56' --jq \.title/);
   for (const i of [{ repo: "a/b'; rm", number: 1 }, { repo: 'a/b', number: '1' }, { repo: 'a/b', number: 0 }]) assert.throws(() => issueTitleScript(i));
+});
+
+test('同時に動かす数を抑え、失敗しても次が動く', async () => {
+  const slot = limiter(2);
+  let active = 0, peak = 0;
+  const job = (fail) => slot(async () => {
+    peak = Math.max(peak, ++active);
+    await new Promise((r) => setTimeout(r, 5));
+    active--;
+    if (fail) throw new Error('ng');
+    return 'ok';
+  });
+  const res = await Promise.allSettled([job(true), job(), job(true), job(), job()]);
+  assert.equal(peak, 2);
+  assert.deepEqual(res.map((r) => r.status), ['rejected', 'fulfilled', 'rejected', 'fulfilled', 'fulfilled']);
+});
+test('端末のリンクとパスは、絶対パスか ~/ にそろえ、開けない形は捨てる', () => {
+  assert.equal(fileTarget('file://somehost/home/me/a%20b.png'), '/home/me/a b.png');
+  assert.equal(fileTarget('file:///C:/work/a.png'), 'C:/work/a.png');
+  assert.equal(fileTarget('./design/a.png', '~/apps/x/'), '~/apps/x/design/a.png');
+  assert.equal(fileTarget('a.png', 'D:\\work'), 'D:\\work/a.png');
+  assert.equal(fileTarget('a.png', ''), '~/a.png');
+  assert.equal(fileTarget('a.png', '/'), '/a.png');
+  for (const bad of ['https://x/a.png', 'vscode://file/a', '\\\\server\\share\\a.png', '//server/a.png', 'file:////server/a.png', 'a\nb', 'file:///%00', '']) assert.equal(fileTarget(bad, '/w'), null, bad);
+});
+test('画面の文字から画像のパスを拾う（URL の一部と画像以外は除く）', () => {
+  const found = (s) => findPaths(s).map((m) => m.text);
+  assert.deepEqual(found('保存先: design/sample/A.png、と /tmp/b.JPG です。'), ['design/sample/A.png', '/tmp/b.JPG']);
+  assert.deepEqual(found('(~/x/c.webp) "D:\\work\\d.gif" `./e.svg`'), ['~/x/c.webp', 'D:\\work\\d.gif', './e.svg']);
+  assert.deepEqual(found('https://example.com/a.png file:///tmp/a.png a.pngx b.png.bak readme.md'), []);
+  assert.equal(imageType('A.PNG'), 'image/png');
+  assert.equal(imageType('a.zip'), '');
+});
+test('接続先のファイルは、絶対パスと中身を出し、無い・大きすぎるは終了コードで分ける', { skip: process.platform === 'win32' }, () => {
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-'));
+  const run = (p) => execFileSync('sh', ['-s'], { input: remoteReadCommand(p), env: { HOME: h, PATH: process.env.PATH }, stdio: 'pipe' }).toString();
+  try {
+    fs.writeFileSync(path.join(h, "it's $x.txt"), 'body\n');
+    assert.equal(run("~/it's $x.txt"), `${h}/it's $x.txt\nbody\n`);
+    const tricky = "a\\'; touch pwned; \\'b\\\\.txt";
+    fs.writeFileSync(path.join(h, tricky), 'tricky\n');
+    assert.equal(run(`~/${tricky}`), `${h}/${tricky}\ntricky\n`);
+    assert.throws(() => run('~/nothing'), (e) => e.status === 2);
+    fs.writeFileSync(path.join(h, 'big'), ''); fs.truncateSync(path.join(h, 'big'), 50 * 1024 * 1024 + 1);
+    assert.throws(() => run(`${h}/big`), (e) => e.status === 3);
+    // 相対パスは tmux のペインが今いるフォルダから。分からなければ起動したフォルダから
+    fs.mkdirSync(path.join(h, 'sub')); fs.writeFileSync(path.join(h, 'sub/r.txt'), 'sub\n');
+    const rel = (tmux, cur) => execFileSync('sh', ['-s'], { input: `tmux() { ${cur}; }\n${remoteReadCommand('./r.txt', { tmux, dir: '~/sub' })}`, env: { HOME: h, PATH: process.env.PATH } }).toString();
+    assert.equal(rel(undefined, 'false'), `${h}/sub/r.txt\nsub\n`);
+    assert.match(remoteReadCommand('./r.txt', { tmux: 'a', dir: '~' }), /pane_current_path/);
+    assert.throws(() => remoteReadCommand('relative'));
+  } finally { fs.rmSync(h, { recursive: true, force: true }); }
 });

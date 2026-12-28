@@ -5,7 +5,9 @@ const HOST_RE = /^(?!-)[A-Za-z0-9._-]+(@[A-Za-z0-9._:-]+)?$/;
 const TMUX_RE = /^[^:.\x00-\x1f'"]+$/;
 const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // ssh の非ログインシェルでは Homebrew 等に PATH が通らないため補う
-const TMUX = 'PATH=$PATH:/opt/homebrew/bin:/usr/local/bin tmux -u';
+// 端末内のリンク（OSC 8）は、対応していると伝えないと tmux が落とす。-T の無い古い tmux には付けない
+const TMUX_PATH = 'PATH=$PATH:/opt/homebrew/bin:/usr/local/bin';
+const TMUX = `${TMUX_PATH} tmux -u $(${TMUX_PATH} tmux -T hyperlinks -V >/dev/null 2>&1 && echo -Thyperlinks)`;
 
 const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
@@ -17,14 +19,30 @@ function remoteDir(dir) {
   return sq(d);
 }
 
+// 追加するときに選んだモデルとエフォート。指定が無ければ何も付けず、CLI 側の設定に任せる
+// モデル名は "opus[1m]" のような角かっこを含むことがあり、sh に展開されないよう引用符で囲む（cmd.exe でも通る）
+const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/@-]*(\[[A-Za-z0-9]+\])?$/;
+const EFFORT_RE = /^[a-z]+$/;
+function agentOptions(p) {
+  let out = '';
+  if (p.model) {
+    if (!MODEL_RE.test(p.model)) throw new Error(`モデル名に使えない文字があります: ${p.model}`);
+    out += ` --model ${p.model.includes('[') ? `"${p.model}"` : p.model}`;
+  }
+  if (p.effort && p.agent !== 'gemini') {
+    if (!EFFORT_RE.test(p.effort)) throw new Error(`エフォートの指定が正しくありません: ${p.effort}`);
+    out += p.agent === 'codex' ? ` -c model_reasoning_effort=${p.effort}` : ` --effort ${p.effort}`;
+  }
+  return out;
+}
+
 function agentCommand(p, { resume = false } = {}) {
   const id = UUID_RE.test(p.sessionId || '') ? p.sessionId : null;
   switch (p.agent) {
     case 'claude':
-      if (!id) return 'claude';
-      return resume ? `claude --resume ${id}` : `claude --session-id ${id}`;
-    case 'codex': return resume ? 'codex resume' : 'codex';
-    case 'gemini': return resume ? 'gemini --resume latest' : 'gemini';
+      return `claude${id ? ` ${resume ? '--resume' : '--session-id'} ${id}` : ''}${agentOptions(p)}`;
+    case 'codex': return `codex${resume ? ' resume' : ''}${agentOptions(p)}`;
+    case 'gemini': return `gemini${resume ? ' --resume latest' : ''}${agentOptions(p)}`;
     case 'custom': {
       const c = (p.command || '').trim();
       if (!c || /[\r\n]/.test(c)) throw new Error('実行するコマンドを1行で入力してください。');
@@ -339,4 +357,33 @@ function remoteSaveCommand(name) {
 }
 const quotePath = (p) => (/\s/.test(p) ? `"${p}"` : p);
 
-module.exports = { promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+// 同時に動かす数を max までに抑える。超えた分は順番を待つ。run は Promise を返す関数
+function limiter(max) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    if (active >= max || !queue.length) return;
+    active++;
+    const { run, resolve, reject } = queue.shift();
+    new Promise((r) => r(run())).then(resolve, reject).finally(() => { active--; next(); });
+  };
+  return (run) => new Promise((resolve, reject) => { queue.push({ run, resolve, reject }); next(); });
+}
+
+/* ---------- 端末のリンクから開くファイル ---------- */
+const FILE_MAX_BYTES = 50 * 1024 * 1024;
+// 接続先のファイルを標準出力へ出すスクリプト（標準入力で sh に渡す。パスを接続先のログインシェルに解釈させない）。1行目が絶対パス、続きが中身。
+// path は links.js の fileTarget を通した、絶対パス・"~/…"・"./…"。"./…" は tmux のペインが今いるフォルダから数え、
+// 分からなければ起動したフォルダ（dir）から。終了コード: 2 = 無い（探したパスを stderr に出す）、3 = 大きすぎる、4 = 読めない
+function remoteReadCommand(path, { tmux, dir } = {}) {
+  if (!/^(~(\/|$)|\.?\/)/.test(path || '') || /[\x00-\x1f]/.test(path)) throw new Error(`開けないパスです: ${path}`);
+  let find = `f=${remoteDir(path)}`;
+  if (path.startsWith('./')) {
+    const now = TMUX_RE.test(tmux || '') ? `b=$(${TMUX_PATH} tmux -u display-message -p -t ${sq(`=${tmux}:`)} '#{pane_current_path}' 2>/dev/null); ` : '';
+    find = `${now}[ -n "$b" ] || b=${remoteDir(dir)}; f="$b"/${sq(path.slice(2))}`;
+  }
+  const script = `${find}; [ -f "$f" ] || { printf %s "$f" >&2; exit 2; }; [ -r "$f" ] || exit 4; [ "$(wc -c < "$f")" -le ${FILE_MAX_BYTES} ] || exit 3; printf '%s\\n' "$f"; cat "$f"`;
+  return `${script}\n`;
+}
+
+module.exports = { limiter, remoteReadCommand, FILE_MAX_BYTES, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

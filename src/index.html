@@ -64,6 +64,11 @@
       <label><input type="radio" name="agent" value="custom"><span>その他</span></label>
     </fieldset>
     <label class="field" id="row-command" hidden>実行するコマンド<input id="f-command" placeholder="aider --model sonnet" spellcheck="false"></label>
+    <div class="cols" id="row-opts">
+      <label class="field">モデル<input id="f-model" list="models" placeholder="指定しない" autocomplete="off" spellcheck="false"></label>
+      <label class="field" id="row-effort">エフォート<select id="f-effort"></select></label>
+      <datalist id="models"></datalist>
+    </div>
     <label class="field">動かす場所<select id="f-place"></select></label>
     <fieldset class="choices" id="f-mode">
       <legend>何をする</legend>
@@ -113,6 +118,16 @@
   <menu><button value="no" class="quiet">キャンセル</button><button value="yes" class="danger" id="c-yes"></button></menu></form>
 </dialog>
 
+<dialog id="dlg-file" aria-labelledby="file-name">
+  <header>
+    <div class="t"><h1 id="file-name"></h1><small id="file-where"></small></div>
+    <button type="button" class="primary" id="file-save">保存</button>
+    <button type="button" class="icon" data-close title="閉じる" aria-label="閉じる">×</button>
+  </header>
+  <div id="file-view" tabindex="-1" autofocus><img id="file-img" alt=""><p id="file-msg" role="status"></p></div>
+  <p id="file-saved" role="status"></p>
+</dialog>
+
 <dialog id="dlg-settings" aria-labelledby="set-title">
   <header><h1 id="set-title">設定</h1><button type="button" class="icon" data-close title="閉じる" aria-label="閉じる">×</button></header>
   <div class="set-body" tabindex="-1" autofocus>
@@ -155,6 +170,7 @@
 <script src="../node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js"></script>
 <script src="../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
 <script src="classify.js"></script>
+<script src="links.js"></script>
 <script src="renderer.js"></script>
 </body>
 </html>
