@@ -173,7 +173,8 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('添付が並ぶ', async () => (await page.locator('#cast-files .chip').count()) === 1);
     await page.screenshot({ path: path.join(shots, '2b-cast-attach.png') });
     await page.keyboard.press('Control+Enter');
-    await until('接続先に保存したパスが届く', async () => (await text(page, 2)).replace(/\n/g, '').includes(`${rhome}/.cache/agent-toban/toban-paste-`));
+    // 裏のペインは隠れていて innerText では読めないため、textContent で見る
+    await until('接続先に保存したパスが届く', async () => (await page.locator('.pane').nth(2).locator('.xterm-rows').textContent()).includes(`${rhome}/.cache/agent-toban/toban-paste-`));
     await until('添付が消える', async () => (await page.locator('#cast-files .chip').count()) === 0);
     await page.click('#cast-toggle');
 
