@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
-const { buildLaunch, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin } = require('./spec');
+const { buildLaunch, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin } = require('./spec');
 const { createUpdater } = require('./updater');
 
 if (process.env.AGENT_TOBAN_DATA) app.setPath('userData', process.env.AGENT_TOBAN_DATA);
@@ -177,6 +177,11 @@ ipcMain.handle('repos:list', (_e, host) => new Promise((resolve) => {
   });
   child.stdin.on('error', () => {});
   child.stdin.end(REPO_LIST_SCRIPT);
+}));
+
+// このPCの作業フォルダがどのリポジトリのものか（一覧のまとめ先）。git が無い・origin が無ければ null
+ipcMain.handle('repo:of', (_e, dir) => new Promise((resolve) => {
+  execFile('git', ['-C', String(dir), 'config', '--get', 'remote.origin.url'], { timeout: 10000, windowsHide: true }, (err, stdout) => resolve(err ? null : githubRepo(stdout)));
 }));
 
 ipcMain.on('update:check', () => updater.check());

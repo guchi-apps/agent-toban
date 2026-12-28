@@ -20,6 +20,7 @@ let saveTimer;
 function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => bridge.save(state), 200); }
 const cleanErr = (e) => String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 const hostName = (t) => state.hosts.find((h) => h.target === t)?.name || t;
+const deviceOf = (p) => (p.place === 'ssh' ? hostName(p.host) : 'このPC');
 const placeText = (p) => (p.place === 'ssh' ? hostName(p.host) + (p.dir ? `  ${p.dir}` : '') : p.dir || home);
 
 /* ---------- ペイン ---------- */
@@ -43,6 +44,7 @@ function mount(pane) {
     el('span', { className: 'where', textContent: placeText(pane), title: placeText(pane) }), st, closeBtn);
   const box = el('div', { className: 'term' });
   const root = el('section', { className: 'pane' }, head, box);
+  root.dataset.id = pane.id;
   root.setAttribute('aria-label', pane.title);
   $('#grid').append(root);
   term.open(box);
@@ -74,7 +76,20 @@ async function start(pane, resume) {
     await bridge.start(pane.id, pane, { cols: v.term.cols, rows: v.term.rows, resume });
     bridge.resize(pane.id, v.term.cols, v.term.rows); // 起動中に変わったサイズを反映
     pane.started = true; save();
+    learnRepo(pane);
   } catch (e) { v.running = false; stopped(v, cleanErr(e), !resume); }
+}
+
+// どのリポジトリで動いているかは、一度分かったらペインの設定に残す（接続が切れても一覧の場所が動かないように）
+function setRepo(pane, repo) {
+  if (!repo || pane.repo || pane.issue) return;
+  pane.repo = repo; save(); renderSide();
+}
+// このPCは作業フォルダの git から、接続先はセッションの一覧から調べる
+function learnRepo(pane) {
+  if (pane.repo || pane.issue) return;
+  if (pane.place === 'ssh') setTimeout(() => refreshHost(pane.host), 3000);
+  else if (pane.dir) bridge.repoOf(pane.dir).then((repo) => setRepo(pane, repo), () => {});
 }
 
 function stopped(v, msg, sameAgain) {
@@ -112,7 +127,7 @@ async function closePane(id) {
   await bridge.kill(id);
   v.term.dispose(); v.root.remove(); views.delete(id);
   state.panes = state.panes.filter((p) => p.id !== id);
-  if (focused === id) { focused = null; if (state.panes[0]) focusPane(state.panes[0].id); }
+  if (focused === id) { focused = null; const next = orderedPanes()[0]; if (next) focusPane(next.id); }
   layout(); save();
   if (!local) refreshHost(v.pane.host);
 }
@@ -276,29 +291,78 @@ function drawCard(v, c) {
 }
 
 /* ---------- サイドバー ---------- */
-function item(s, name, tip, onclick, current) {
-  const b = el('button', { onclick, title: tip }, el('span', { className: 'lamp' }), el('span', { className: 'name', textContent: name }), el('span', { className: 'st', textContent: STATUS[s] }));
-  b.dataset.s = s; if (current) b.setAttribute('aria-current', 'true');
+// 開いているペインと、接続先で動いていてまだ開いていないセッションを、リポジトリごとにまとめる。
+// グループは名前順（分からないものは末尾の「その他」）、中は開いた順 → 未オープンの名前順。定期的な更新で並びが動かないようにする
+const repoOfItem = (x) => x.issue?.repo || x.repo || '';
+const baseName = (repo) => repo.split('/')[1];
+function groups() {
+  const map = new Map();
+  const at = (repo) => {
+    const key = repo.toLowerCase();
+    if (!map.has(key)) map.set(key, { repo, panes: [], rest: [] });
+    return map.get(key);
+  };
+  for (const p of state.panes) at(repoOfItem(p)).panes.push(p);
+  for (const h of state.hosts) {
+    const opened = new Set(state.panes.filter((p) => p.place === 'ssh' && p.host === h.target).map((p) => p.tmux));
+    for (const s of remote.get(h.target)?.sessions || []) if (!opened.has(s.name)) at(repoOfItem(s)).rest.push({ h, s });
+  }
+  const list = [...map.values()];
+  for (const g of list) {
+    const same = g.repo && list.filter((o) => o.repo && baseName(o.repo).toLowerCase() === baseName(g.repo).toLowerCase()).length > 1;
+    g.name = !g.repo ? 'その他' : same ? g.repo : baseName(g.repo);
+    g.rest.sort((a, b) => a.s.name.localeCompare(b.s.name) || a.h.target.localeCompare(b.h.target));
+  }
+  return list.sort((a, b) => !a.repo - !b.repo || a.name.localeCompare(b.name));
+}
+const orderedPanes = () => groups().flatMap((g) => g.panes);
+// 見出しにリポジトリ名が出るので、自動で付けた名前からは省く
+function shortName(title, repo) {
+  if (!repo) return title;
+  const base = baseName(repo);
+  if (title.startsWith(`${base} · `)) return title.slice(base.length + 3);
+  const m = title.match(/^(#\d+) (.+)$/);
+  return m && m[2] === base ? m[1] : title;
+}
+function item({ status, name, device, tip, onclick, current }) {
+  const b = el('button', { onclick, title: tip }, el('span', { className: 'lamp' }), el('span', { className: 'name', textContent: name }),
+    el('span', { className: 'meta' }, el('span', { className: 'dev', textContent: device }), el('span', { className: 'st', textContent: STATUS[status] })));
+  b.dataset.s = status; if (current) b.setAttribute('aria-current', 'true');
   return el('li', {}, b);
+}
+function paneItem(p, repo) {
+  const v = views.get(p.id);
+  const li = item({ status: v.status, name: shortName(p.title, repo), device: deviceOf(p), tip: `${p.title}\n${placeText(p)}`, onclick: () => focusPane(p.id), current: p.id === focused });
+  li.firstChild.dataset.pane = p.id;
+  return li;
+}
+function restItem({ h, s }) {
+  const name = s.issue ? `#${s.issue.number}` : s.name;
+  const tip = `${s.name}\n${s.issue ? `IssueDeck ${s.issue.repo}#${s.issue.number}\n` : ''}${s.path}\n押すと開きます`;
+  const li = item({ status: classify(s.tail.join('\n')), name, device: h.name, tip, onclick: () => openRemote(h, s) });
+  li.firstChild.classList.add('closed');
+  li.firstChild.dataset.tmux = s.name;
+  return li;
+}
+function hostRow(h) {
+  const r = remote.get(h.target) || {};
+  const row = el('div', { className: 'host' }, el('span', { className: 'name', textContent: h.name, title: h.target }),
+    el('button', { className: 'quiet', textContent: '更新', onclick: () => refreshHost(h.target) }),
+    el('button', { className: 'quiet', textContent: '削除', onclick: () => removeHost(h) }));
+  const note = r.error ? el('p', { className: 'note bad', textContent: `接続できません: ${r.error}` })
+    : !r.sessions ? el('p', { className: 'note', textContent: '確認しています…' }) : '';
+  return el('div', {}, row, note);
 }
 let sideQueued = false;
 function renderSide() { if (!sideQueued) { sideQueued = true; requestAnimationFrame(() => { sideQueued = false; drawSide(); }); } }
 function drawSide() {
   const vs = state.panes.map((p) => views.get(p.id)).filter(Boolean);
-  $('#open-list').replaceChildren(...(vs.length ? vs.map((v) => item(v.status, v.pane.title, placeText(v.pane), () => focusPane(v.pane.id), v.pane.id === focused)) : [el('li', { className: 'note', textContent: 'なし' })]));
-
-  $('#hosts').replaceChildren(...state.hosts.map((h) => {
-    const r = remote.get(h.target) || {};
-    const opened = new Set(state.panes.filter((p) => p.place === 'ssh' && p.host === h.target).map((p) => p.tmux));
-    const rest = (r.sessions || []).filter((s) => !opened.has(s.name));
-    const body = r.error ? el('p', { className: 'note bad', textContent: `接続できません: ${r.error}` })
-      : !r.sessions ? el('p', { className: 'note', textContent: '確認しています…' })
-      : !rest.length ? el('p', { className: 'note', textContent: r.sessions.length ? 'すべて開いています' : '動いているセッションはありません' })
-      : el('ul', { className: 'list' }, ...rest.map((s) => item(classify(s.tail.join('\n')), s.name, s.issue ? `IssueDeck ${s.issue.repo}#${s.issue.number}\n${s.path}` : s.path, () => openRemote(h, s))));
-    return el('section', {}, el('div', { className: 'host-head' }, el('h2', { textContent: `${h.name}で動作中`, title: h.target }),
-      el('button', { className: 'quiet', textContent: '更新', onclick: () => refreshHost(h.target) }),
-      el('button', { className: 'quiet', textContent: '削除', onclick: () => removeHost(h) })), body);
-  }));
+  const gs = groups();
+  $('#session-list').replaceChildren(...(gs.length ? gs.map((g) => el('section', { className: 'group' },
+    el('h2', { textContent: g.name, title: g.repo || 'リポジトリが分からないもの' }),
+    el('ul', { className: 'list' }, ...g.panes.filter((p) => views.has(p.id)).map((p) => paneItem(p, g.repo)), ...g.rest.map(restItem)),
+  )) : [el('p', { className: 'note', textContent: '開いているエージェントはありません' })]));
+  $('#hosts').replaceChildren(...(state.hosts.length ? [el('h2', { textContent: '接続先' }), ...state.hosts.map(hostRow)] : []));
 
   const c = (s) => vs.filter((v) => v.status === s).length;
   const sum = $('#summary'); sum.replaceChildren();
@@ -310,7 +374,7 @@ function drawSide() {
   if (!$('#cast').hidden) drawTargets();
 }
 function openRemote(h, s) {
-  addPane({ id: crypto.randomUUID(), title: s.issue ? `#${s.issue.number} ${s.issue.repo.split('/')[1]}` : s.name, agent: 'shell', place: 'ssh', host: h.target, dir: s.path, tmux: s.name, attach: true, ...(s.issue ? { issue: s.issue } : {}) });
+  addPane({ id: crypto.randomUUID(), title: s.issue ? `#${s.issue.number} ${s.issue.repo.split('/')[1]}` : s.name, agent: 'shell', place: 'ssh', host: h.target, dir: s.path, tmux: s.name, attach: true, ...(s.issue ? { issue: s.issue } : {}), ...(s.repo ? { repo: s.repo } : {}) });
 }
 async function refreshHost(target) {
   const r = remote.get(target) || {};
@@ -318,6 +382,9 @@ async function refreshHost(target) {
   remote.set(target, { ...r, loading: true });
   const res = await bridge.listRemote(target);
   remote.set(target, res);
+  for (const s of res.sessions || []) {
+    for (const p of state.panes) if (p.place === 'ssh' && p.host === target && p.tmux === s.name) setRepo(p, s.repo);
+  }
   renderSide();
 }
 async function removeHost(h) {
@@ -611,11 +678,12 @@ function shortcut(e) {
     const f = { KeyN: openNew, KeyB: toggleCast, KeyD: toggleDeck }[e.code];
     if (f) { f(); return true; }
   }
+  // 切り替えは開いているものだけを、右の一覧の並び順で
   if (e.key === 'Tab' && state.panes.length) {
-    const i = state.panes.findIndex((p) => p.id === focused), n = state.panes.length;
-    focusPane(state.panes[(i + (e.shiftKey ? n - 1 : 1) + n) % n].id); return true;
+    const list = orderedPanes(), i = list.findIndex((p) => p.id === focused), n = list.length;
+    focusPane(list[(i + (e.shiftKey ? n - 1 : 1) + n) % n].id); return true;
   }
-  if (!e.shiftKey && /^Digit[1-9]$/.test(e.code)) { const p = state.panes[Number(e.code[5]) - 1]; if (p) focusPane(p.id); return true; }
+  if (!e.shiftKey && /^Digit[1-9]$/.test(e.code)) { const p = orderedPanes()[Number(e.code[5]) - 1]; if (p) focusPane(p.id); return true; }
   return false;
 }
 window.addEventListener('keydown', (e) => {
@@ -674,7 +742,7 @@ $('#update').onclick = async () => {
   if (state.rightWidth) setRightWidth(state.rightWidth);
   for (const p of state.panes) mount(p);
   layout();
-  if (state.panes[0]) focusPane(state.panes[0].id);
+  if (state.panes.length) focusPane(orderedPanes()[0].id);
   await new Promise((f) => setTimeout(f, 100)); // 配置が決まってから端末サイズを測る
   for (const p of state.panes) start(p, !!p.started);
   for (const h of state.hosts) refreshHost(h.target);
