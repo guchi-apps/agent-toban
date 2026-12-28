@@ -75,10 +75,10 @@ const deckServer = require('node:http').createServer((req, res) => { res.setHead
 const deckPort = () => deckServer.address().port;
 // 接続先（root）の会話ログの置き場。IssueDeck のセッションの作業フォルダから決まる
 const issueLog = path.join(rhome, '.claude', 'projects', path.join(tmp, 'issue-wt').replace(/[^A-Za-z0-9]/g, '-'));
-const toggleMaxShot = async (page, i, file) => {
-  await page.locator('.pane').nth(i).locator('button', { hasText: '拡大' }).click();
+// 右の一覧で i 番目を選んで前面に出し、その画面を撮る
+const cardShot = async (page, i, file) => {
+  await page.locator('#open-list button').nth(i).click();
   await page.screenshot({ path: path.join(shots, file) });
-  await page.locator('.pane').nth(i).locator('button', { hasText: '戻す' }).click();
 };
 
 (async () => {
@@ -126,10 +126,8 @@ const toggleMaxShot = async (page, i, file) => {
     await until('終わると完了になる', async () => (await status(page, 0)) === 'done');
     await page.click('#cast-toggle');
 
-    await page.keyboard.press('Control+2'); await page.keyboard.press('Control+Shift+M');
-    await until('拡大', async () => (await page.locator('.pane:visible').count()) === 1);
-    await page.keyboard.press('Control+Shift+M');
-    await until('戻す', async () => (await page.locator('.pane:visible').count()) === 4);
+    await page.keyboard.press('Control+2');
+    await until('数字キーでそのセッションに切り替わる', async () => await page.locator('.pane').nth(1).evaluate((n) => n.classList.contains('focus')));
 
     await page.locator('.pane').nth(1).locator('button', { hasText: '閉じる' }).click();
     await until('接続先のペインを閉じる', async () => (await page.locator('.pane').count()) === 3);
@@ -205,10 +203,9 @@ const toggleMaxShot = async (page, i, file) => {
     for (let i = 0; i < 40; i++) { assert.equal(await status(page, 6), 'waiting'); await sleep(300); }
     fs.writeFileSync(path.join(bin, 'ssh'), sshWrap);
     console.log('ok 取得に失敗しても確認待ちのまま');
-    await toggleMaxShot(page, 6, '6-issuedeck-card.png');
+    await cardShot(page, 6, '6-issuedeck-card.png');
 
-    // 「IssueDeck で答える」: 初回は IssueDeck の場所を聞き、右の枠に Issue を開く（Toban の画面に重ねた別の WebContents）
-    await ip.locator('button', { hasText: '拡大' }).click();
+    // 「IssueDeck で答える」: 初回は IssueDeck の場所を聞き、左の枠に Issue を開く（Toban の画面に重ねた別の WebContents）
     await ip.locator('.card button', { hasText: 'IssueDeck で答える' }).click();
     await until('場所を聞かれる', () => page.locator('#dlg-deck').isVisible());
     await page.fill('#d-url', 'ftp://x'); await page.click('#dlg-deck button[type=submit]');
@@ -239,7 +236,6 @@ const toggleMaxShot = async (page, i, file) => {
     await until('閉じると戻る', async () => (await deckView()).visible);
     await page.click('#deck-close');
     await until('枠を閉じると消える', async () => !(await deckView()).visible && await page.locator('#deck').isHidden());
-    await ip.locator('button', { hasText: '戻す' }).click();
     fs.appendFileSync(log, JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'ok' }] } }) + '\n');
     await until('IssueDeck で答えると確認待ちが解ける', async () => (await status(page, 6)) !== 'waiting' && (await ip.locator('.card').count()) === 0, 20000);
   } catch (e) { await page.screenshot({ path: path.join(shots, 'fail.png') }).catch(() => {}); console.error(e); process.exitCode = 1; }
