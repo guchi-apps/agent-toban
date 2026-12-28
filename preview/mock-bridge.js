@@ -54,6 +54,7 @@
     kill: async () => {}, pickDir: async () => 'D:\\work\\sample',
     pending: async (p) => pending[p.id] || null,
     deckOpen: async () => {}, deckLayout() {}, deckNav() {}, onDeckUrl() {}, onDeckError() {},
+    endRemote: async () => ({}),
     listRemote: async (h) => (h === 'me@macmini' ? { error: 'connect to host macmini port 22: Connection timed out' } : { sessions: [
       { name: 'busy', path: '~/apps/tools', repo: 'example/tools', tail: tail.run }, { name: 'wait', path: '~/apps/booking', repo: 'example/booking', tail: tail.ask },
       { name: 'blog-issue-56', path: '~/apps/blog-worktrees/issue-56', tail: tail.ask, issue: { repo: 'example/blog', number: 56 } }, { name: 'blog-release-review', path: '~/apps/blog', repo: 'example/blog', tail: tail.none }, { name: 'tools-issue-78', path: '~/apps/tools-worktrees/issue-78', repo: 'example/tools', issue: { repo: 'example/tools', number: 78 }, tail: tail.run }, { name: 'scratch', path: '~', tail: tail.none }] }),

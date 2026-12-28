@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
-const { parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT } = require('../src/spec');
+const { parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, endSessionScript } = require('../src/spec');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
 const { classify, choices, confirmText } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
@@ -183,4 +183,11 @@ test('SSH先でも本体の origin を同じ基準で確かめ、違えば workt
     assert.equal(/git worktree/.test(out), ok, url);
     if (!ok) assert.ok(out.includes('違うリポジトリ') && !out.includes('secret'), out);
   }
+});
+
+test('接続先のセッションを終了するコマンドは、名前を引用して完全一致で指定する', () => {
+  const script = endSessionScript('toban-claude-1a2b3c');
+  execFileSync('sh', ['-n'], { input: script });
+  assert.match(script, /tmux -u kill-session -t '=toban-claude-1a2b3c'/);
+  for (const bad of ['', "a'; rm -rf ~", 'a:b', 'a.b']) assert.throws(() => endSessionScript(bad));
 });
