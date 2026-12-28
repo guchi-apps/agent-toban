@@ -19,6 +19,8 @@ while true; do printf '❯ '; IFS= read -r l || exit; case "$l" in
  *plan*) mkdir -p "$HOME/.claude/projects/fake"; printf '%s\n' "$PLAN" >> "$HOME/.claude/projects/fake/$SID.jsonl"
    echo "Would you like to proceed?"; echo "❯ 1. Yes, and auto-accept edits"; echo "  2. Yes, and manually approve edits"; echo "  3. No, keep planning"
    IFS= read -rsn1 a; clear; echo "ANS:$a";;
+ *mouse*) printf '\\033[?1000h\\033[?1006h'; echo "MOUSE-ON";;
+ *osc*) printf '\\033]52;c;%s\\007\\n' "$(printf from-term | base64)";;
  *exit*) exit 0;; *) echo "GOT:$l";; esac; done
 `, { mode: 0o755 });
 fs.writeFileSync(path.join(tmp, '.bash_profile'), `export PATH="${bin}:$PATH"\n`);
@@ -78,6 +80,9 @@ const makeRepo = (base, repo) => {
 };
 const remoteName = `toban-e2e-${process.pid}`;
 const rhome = os.userInfo().homedir; // 接続先（このマシンの同じユーザー）のホーム
+const pasted = path.join(rhome, '.cache', 'agent-toban'); // 接続先に保存した添付の置き場
+const pastedFiles = () => (fs.existsSync(pasted) ? fs.readdirSync(pasted) : []);
+const pastedBefore = new Set(pastedFiles());
 // 偽の IssueDeck
 const deckServer = require('node:http').createServer((req, res) => { res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(`<!doctype html><title>IssueDeck</title><body style="font:16px sans-serif;padding:20px"><h1>#246 計画の承認を待っています</h1><p>${req.url}</p><button>承認する</button> <button>修正を依頼</button> <button>端末で答える</button>`); }).listen(0, '127.0.0.1');
 const deckPort = () => deckServer.address().port;
@@ -90,6 +95,12 @@ const cardShot = async (page, i, file) => {
   await (await row(page, i)).click();
   await page.screenshot({ path: path.join(shots, file) });
 };
+// 画像をクリップボードに置く（スクリーンショットを撮った状態）
+const copyImage = (page) => page.evaluate(async () => {
+  const c = Object.assign(document.createElement('canvas'), { width: 4, height: 4 });
+  c.getContext('2d').fillRect(0, 0, 4, 4);
+  await navigator.clipboard.write([new ClipboardItem({ 'image/png': await new Promise((r) => c.toBlob(r, 'image/png')) })]);
+});
 
 (async () => {
   tm('new-session', '-d', '-s', 'sample-issue-245', '-c', proj, `${bin}/claude`);
@@ -116,11 +127,36 @@ const cardShot = async (page, i, file) => {
     await until('答えが端末に届く', async () => /ANS:2/.test(await text(page, 0)));
     await until('カードが消える', async () => (await card.count()) === 0);
 
+    // 貼り付け: クリップボードの画像は保存されてパスが入り、右クリックは選択がなければ文字を貼る
+    const clip = (f) => app.evaluate(f);
+    await copyImage(page);
+    await page.keyboard.press('Control+V');
+    await until('画像を貼るとパスが入る', async () => /toban-paste-[\w-]+\.png/.test((await text(page, 0)).replace(/\n/g, '')));
+    await page.keyboard.press('Enter');
+    await until('画像のパスが届く', async () => /GOT:.*toban-paste-/.test((await text(page, 0)).replace(/\n/g, '')));
+    await clip(({ clipboard }) => clipboard.writeText('right-click-paste'));
+    await page.locator('.pane').nth(0).locator('.term').click({ button: 'right' });
+    await until('右クリックで貼り付く', async () => /right-click-paste/.test(await text(page, 0)));
+    await page.keyboard.press('Enter');
+    await page.keyboard.type(`osc`); await page.keyboard.press('Enter');
+    await until('端末からのコピーがクリップボードに入る', async () => (await clip(({ clipboard }) => clipboard.readText())) === 'from-term');
+
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('mouse'); await page.keyboard.press('Enter');
+    await until('マウスを使う画面にする', async () => /MOUSE-ON/.test(await text(page, 0)));
+    await clip(({ clipboard }) => clipboard.writeText('mouse-paste'));
+    await page.locator('.pane').nth(0).locator('.term').click({ button: 'right' });
+    await until('マウスを使う画面でも右クリックで貼り付く', async () => /mouse-paste/.test(await text(page, 0)));
+    assert.doesNotMatch(await text(page, 0), /\[<2;/); console.log('ok 右クリックは端末の中へ送らない');
+    await page.keyboard.press('Enter');
+
     await page.click('#add-host'); await page.fill('#h-name', 'サブPC'); await page.fill('#h-target', target); await page.click('#dlg-host button[type=submit]');
     const remoteBtn = page.locator('#session-list button[data-tmux="sample-issue-245"]');
     await until('接続先の既存セッションが確認待ちとして出る', async () => (await remoteBtn.getAttribute('data-s')) === 'waiting');
     await remoteBtn.click();
     await until('既存セッションを開き、確認待ちになる', async () => (await status(page, 1)) === 'waiting');
+    tm('set-buffer', '-w', 'from-tmux');
+    await until('tmux のコピーがクリップボードに入る', async () => (await clip(({ clipboard }) => clipboard.readText())) === 'from-tmux');
 
     await add(page, { place: target, dir: '~', agent: 'custom', command: `${bin}/claude --x 'a b'` });
     await until('接続先で新規起動', async () => /ARGS:--x a b/.test(await text(page, 2)));
@@ -134,6 +170,15 @@ const cardShot = async (page, i, file) => {
     assert.equal(await status(page, 1), 'waiting');
     await page.screenshot({ path: path.join(shots, '2-grid.png') });
     await until('終わると完了になる', async () => (await status(page, 0)) === 'done');
+    // まとめて指示の添付: 接続先には ssh で保存される
+    await copyImage(page);
+    await page.click('#cast-text'); await page.keyboard.press('Control+V');
+    await until('添付が並ぶ', async () => (await page.locator('#cast-files .chip').count()) === 1);
+    await page.screenshot({ path: path.join(shots, '2b-cast-attach.png') });
+    await page.keyboard.press('Control+Enter');
+    // 裏のペインは隠れていて innerText では読めないため、textContent で見る
+    await until('接続先に保存したパスが届く', async () => (await page.locator('.pane').nth(2).locator('.xterm-rows').textContent()).includes(`${rhome}/.cache/agent-toban/toban-paste-`));
+    await until('添付が消える', async () => (await page.locator('#cast-files .chip').count()) === 0);
     await page.click('#cast-toggle');
 
     await page.keyboard.press('Control+2');
@@ -306,6 +351,7 @@ const cardShot = async (page, i, file) => {
     await app.close().catch(() => {}); sshd.kill(); deckServer.close();
     for (const s of tm('ls', '-F', '#{session_name}').trim().split('\n')) if (/^(sample-issue-24[56]|toban-custom-)/.test(s)) tm('kill-session', '-t', `=${s}`);
     fs.rmSync(issueLog, { recursive: true, force: true });
+    for (const f of pastedFiles()) if (!pastedBefore.has(f)) fs.rmSync(path.join(pasted, f), { force: true });
     for (const d of [`${rhome}/agent-work/${remoteName}`, ...['', '-origin.git', '-worktrees'].map((x) => `${rhome}/apps/${remoteName}${x}`)]) fs.rmSync(d, { recursive: true, force: true });
     for (const d of ['apps', 'agent-work']) try { fs.rmdirSync(path.join(rhome, d)); } catch { /* 元からあるか、中身がある */ }
     fs.rmSync(tmp, { recursive: true, force: true });

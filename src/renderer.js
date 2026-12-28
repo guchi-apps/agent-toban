@@ -59,6 +59,9 @@ function mount(pane) {
   term.onBell(() => { if (v.running && v.status !== 'busy') alertUser(v, 'から通知があります'); });
   term.textarea.addEventListener('focus', () => focusPane(pane.id, false));
   term.attachCustomKeyEventHandler((e) => keyInTerm(e, v));
+  term.parser.registerOscHandler(52, copyFromTerm);
+  // 右クリックはコピー・貼り付けに使うので、端末の中のプログラムへは渡さない
+  for (const type of ['mousedown', 'mouseup']) box.addEventListener(type, (e) => { if (e.button === 2) e.stopPropagation(); }, true);
   title.ondblclick = () => rename(v);
   let t;
   new ResizeObserver(() => { clearTimeout(t); t = setTimeout(() => refit(v), 60); }).observe(box);
@@ -634,18 +637,40 @@ function toggleCast() {
 }
 $('#cast-toggle').onclick = toggleCast;
 $('#cast-text').onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey && !e.isComposing) { e.preventDefault(); $('#cast').requestSubmit(); } };
-$('#cast').onsubmit = (e) => {
+let castFiles = [];
+function drawCastFiles() {
+  $('#cast-files').replaceChildren(...castFiles.map((file) => el('span', { className: 'chip' }, file.name,
+    el('button', { type: 'button', className: 'quiet', textContent: '×', title: `${file.name} を外す`, ariaLabel: `${file.name} を外す`,
+      onclick: () => { castFiles = castFiles.filter((x) => x !== file); drawCastFiles(); } }))));
+}
+function addCastFiles(files) {
+  $('#cast-error').textContent = files.some(tooBig) ? '20MB より大きいファイルは添付できません。' : '';
+  castFiles.push(...files.filter((f) => !tooBig(f)));
+  drawCastFiles();
+}
+let casting = false;
+$('#cast').onsubmit = async (e) => {
   e.preventDefault();
-  const text = $('#cast-text').value.trim(); if (!text) return;
-  const ids = [...document.querySelectorAll('#cast-targets input:checked:not(:disabled)')].map((c) => c.dataset.id);
-  if (!ids.length) return;
-  for (const id of ids) {
-    const v = views.get(id);
-    v.term.paste(text);
-    // 貼り付けの処理が終わる前の Enter は改行扱いになるCLIがあるため少し待つ
-    setTimeout(() => { if (v.running) bridge.write(id, '\r'); }, 250);
-  }
-  $('#cast-text').value = '';
+  const text = $('#cast-text').value.trim(), files = [...castFiles];
+  if (casting || (!text && !files.length)) return;
+  const targets = [...document.querySelectorAll('#cast-targets input:checked:not(:disabled)')].map((c) => views.get(c.dataset.id));
+  if (!targets.length) return;
+  casting = true; $('#cast button[type=submit]').disabled = true;
+  $('#cast-error').textContent = '';
+  try {
+    // 添付は接続先ごとに保存する。どこかで失敗したら、二重送信にならないようどこにも送らない
+    const paths = files.length ? await Promise.all(targets.map((v) => saveFiles(v.pane, files).catch((err) => { throw new Error(`${v.pane.title}: ${cleanErr(err)}`); }))) : [];
+    targets.forEach((v, i) => {
+      if (!v.running) return;
+      // 貼り付けをまとめて受け取れない画面では、改行がそのまま実行になるので空白でつなぐ
+      v.term.paste([text, paths[i]].filter(Boolean).join(v.term.modes.bracketedPasteMode ? '\n' : ' '));
+      // 貼り付けの処理が終わる前の Enter は改行扱いになるCLIがあるため少し待つ
+      setTimeout(() => { if (v.running) bridge.write(v.pane.id, '\r'); }, 250);
+    });
+    if ($('#cast-text').value.trim() === text) $('#cast-text').value = '';
+    castFiles = castFiles.filter((f) => !files.includes(f)); drawCastFiles();
+  } catch (err) { $('#cast-error').textContent = `送れませんでした。${cleanErr(err)}`; }
+  casting = false; $('#cast button[type=submit]').disabled = false;
 };
 
 /* ---------- IssueDeck の枠 ----------
@@ -700,6 +725,65 @@ $('#deck-reload').onclick = () => { $('#deck-msg').textContent = ''; deckLayout(
 $('#deck-ext').onclick = () => bridge.deckNav('external');
 $('#deck-where').onclick = async () => { if (await askDeckUrl()) openDeck(); };
 
+/* ---------- コピーと貼り付け ---------- */
+// 端末の中のプログラム（tmux のコピーなど）からのコピー（OSC 52）。クリップボードの読み取りには応じない
+function copyFromTerm(data) {
+  const b64 = data.slice(data.indexOf(';') + 1);
+  if (b64 && b64 !== '?' && b64.length < 1 << 20) {
+    try { bridge.copy(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))); } catch { /* 形式が違えば何もしない */ }
+  }
+  return true;
+}
+const viewAt = (node) => [...views.values()].find((v) => v.box.contains(node));
+window.addEventListener('contextmenu', (e) => {
+  e.preventDefault(); e.stopPropagation();
+  const v = viewAt(e.target);
+  if (v) {
+    if (v.term.hasSelection()) return copySelection(v);
+    v.term.focus(); return bridge.paste();
+  }
+  const field = e.target.closest?.('textarea, input:not([type=radio]):not([type=checkbox])');
+  if (field) {
+    const sel = field.value.slice(field.selectionStart, field.selectionEnd);
+    if (sel) return bridge.copy(sel);
+    field.focus(); return bridge.paste();
+  }
+  const sel = String(getSelection());
+  if (sel) bridge.copy(sel);
+}, true);
+// 画像やファイルの貼り付け。文字があるときは、これまでどおり文字として貼る
+window.addEventListener('paste', (e) => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length || e.clipboardData.getData('text/plain')) return;
+  const v = viewAt(e.target), cast = $('#cast').contains(e.target);
+  if (!v && !cast) return;
+  e.preventDefault(); e.stopPropagation();
+  if (v) pasteFiles(v, files); else addCastFiles(files);
+}, true);
+const tooBig = (f) => f.size > 20 * 1024 * 1024;
+async function saveFiles(pane, files) {
+  const paths = [];
+  for (const f of files) paths.push(await bridge.saveFile(pane, f.name, new Uint8Array(await f.arrayBuffer())));
+  return paths.join(' ');
+}
+function toast(v, text, bad) {
+  v.toast?.remove(); clearTimeout(v.toastTimer);
+  if (!text) return;
+  v.toast = el('p', { className: bad ? 'toast bad' : 'toast', textContent: text, role: bad ? 'alert' : 'status' });
+  v.root.append(v.toast);
+  if (bad) v.toastTimer = setTimeout(() => toast(v), 8000);
+}
+async function pasteFiles(v, files) {
+  if (!v.running) return;
+  if (files.some(tooBig)) return toast(v, '20MB より大きいファイルは貼り付けられません。', true);
+  toast(v, '添付を保存しています…');
+  try {
+    const paths = await saveFiles(v.pane, files);
+    toast(v);
+    if (v.running && views.get(v.pane.id) === v) v.term.paste(`${paths} `);
+  } catch (err) { toast(v, `貼り付けられませんでした: ${cleanErr(err)}`, true); }
+}
+
 /* ---------- キー操作・表示設定 ---------- */
 function shortcut(e) {
   if (e.isComposing || !e.ctrlKey || e.altKey) return false;
@@ -719,10 +803,14 @@ window.addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
   if (shortcut(e)) { e.preventDefault(); e.stopPropagation(); }
 }, true);
+function copySelection(v) { bridge.copy(v.term.getSelection()); v.term.clearSelection(); }
 function keyInTerm(e, v) {
   if (e.type !== 'keydown') return !(e.key === 'Enter' && e.shiftKey);
-  if (e.ctrlKey && !e.altKey && e.code === 'KeyC' && v.term.hasSelection()) { bridge.copy(v.term.getSelection()); v.term.clearSelection(); e.preventDefault(); return false; }
-  if (e.ctrlKey && !e.altKey && e.code === 'KeyV') return false; // ブラウザ標準の貼り付けに任せる
+  if (e.ctrlKey && !e.altKey && e.code === 'KeyC' && (e.shiftKey || v.term.hasSelection())) { if (v.term.hasSelection()) copySelection(v); e.preventDefault(); return false; }
+  if (e.ctrlKey && !e.altKey && e.code === 'KeyV') {
+    if (e.shiftKey) { e.preventDefault(); bridge.paste(); }
+    return false; // Ctrl+V はブラウザ標準の貼り付けに任せる
+  }
   if (e.key === 'Enter' && e.shiftKey && !e.isComposing) { e.preventDefault(); if (v.running) bridge.write(v.pane.id, '\n'); return false; }
   return true;
 }

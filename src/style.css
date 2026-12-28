@@ -93,6 +93,12 @@ main { order: 1; display: flex; flex-direction: column; min-width: 0; min-height
 /* まとめて指示 */
 #cast { background: var(--panel); border-top: 1px solid var(--line); padding: 10px 12px; display: grid; gap: 8px; }
 #cast-targets { display: flex; gap: 4px 14px; flex-wrap: wrap; }
+#cast-files { display: flex; gap: 6px; flex-wrap: wrap; }
+#cast-files:empty, #cast-error:empty { display: none; }
+#cast-error { margin: 0; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 9px; background: var(--raise); border-radius: var(--r-sm); font-size: 12px; overflow-wrap: anywhere; }
+.chip button { padding: 0 6px; }
+.toast { position: absolute; right: 12px; bottom: 12px; max-width: calc(100% - 24px); margin: 0; z-index: 5; padding: 6px 10px; background: var(--raise); border: 1px solid var(--line); border-radius: var(--r-sm); font-size: 12px; overflow-wrap: anywhere; user-select: text; }
 #cast-targets label { display: flex; gap: 5px; align-items: center; }
 .cast-row { display: flex; gap: 8px; }
 .cast-row textarea { flex: 1; resize: none; }
