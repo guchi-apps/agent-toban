@@ -260,7 +260,7 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('リポジトリ名の見出しにまとまる', async () => (await page.locator('#session-list h2').allInnerTexts()).includes('my-repo'));
 
     // SSH 接続先でも同じ: ~/agent-work/<名前> と ~/apps/<repo>-worktrees/toban-…
-    await add(page, { place: target, mode: 'new', name: remoteName, agent: 'custom', command: 'pwd; sleep 30' });
+    await add(page, { place: target, mode: 'new', name: remoteName, agent: 'custom', command: 'pwd; sleep 600' });
     await until('接続先で新規フォルダ', async () => (await text(page, 4)).includes(`${rhome}/agent-work/${remoteName}`));
     makeRepo(`${rhome}/apps/${remoteName}`, `someone/${remoteName}`);
     await page.click('#new');
@@ -268,7 +268,7 @@ const copyImage = (page) => page.evaluate(async () => {
     await page.locator('input[value=repo] + span').click();
     await until('接続先の一覧は偽の gh のもの', async () => (await page.locator('#repo-list [role=option]', { hasText: 'other-repo' }).count()) === 1);
     await page.keyboard.press('Escape');
-    await add(page, { place: target, mode: 'repo', repo: `someone/${remoteName}`, agent: 'custom', command: 'pwd; git status -sb; sleep 30' });
+    await add(page, { place: target, mode: 'repo', repo: `someone/${remoteName}`, agent: 'custom', command: 'pwd; git status -sb; sleep 600' });
     await until('接続先で worktree', async () => new RegExp(`${rhome}/apps/${remoteName}-worktrees/toban-[0-9a-f]{8}## HEAD \\(no branch\\)`).test((await text(page, 5)).replace(/\n/g, '')));
     await page.screenshot({ path: path.join(shots, '5-new-modes.png') });
 
@@ -351,6 +351,40 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('枠を閉じると消える', async () => !(await deckView()).visible && await page.locator('#deck').isHidden());
     fs.appendFileSync(log, JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'ok' }] } }) + '\n');
     await until('IssueDeck で答えると確認待ちが解ける', async () => (await status(page, 6)) !== 'waiting' && (await ip.locator('.card').count()) === 0, 20000);
+
+    // 自動で閉じる: このPCは正常に終了したら閉じる
+    const count = () => page.locator('.pane').count();
+    await (await row(page, 2)).click(); // tool-a（このPCの claude）
+    await page.locator('.pane').nth(2).locator('.xterm-helper-textarea').focus();
+    await page.keyboard.type('exit'); await page.keyboard.press('Enter');
+    await until('このPCのエージェントが終了すると閉じる', async () => (await count()) === 6);
+    // 接続先: 切り離しただけなら残り、セッションが終わると閉じる
+    const auto = `toban-e2e-auto-${process.pid}`;
+    const openAuto = async () => {
+      tm('new-session', '-d', '-s', auto, '-c', proj, `${bin}/claude`);
+      await page.locator('#hosts button', { hasText: '更新' }).click();
+      await page.locator(`#session-list button[data-tmux="${auto}"]`).click();
+      await until('接続先のセッションを開く', async () => (await count()) === 7 && /ARGS/.test(await text(page, 6)));
+    };
+    await openAuto();
+    tm('detach-client', '-s', auto);
+    await until('切り離しただけなら停止で残る', async () => (await status(page, 6)) === 'stopped');
+    await sleep(2000); assert.equal(await count(), 7);
+    await page.locator('.pane').nth(6).locator('button', { hasText: '再接続' }).click();
+    await until('つなぎ直せる', async () => (await status(page, 6)) !== 'stopped' && /ARGS/.test(await text(page, 6)));
+    tm('kill-session', '-t', `=${auto}`);
+    await until('接続先のセッションが終わると閉じる', async () => (await count()) === 6);
+    // アプリで作った画面も、一覧で確かめたあとに終われば閉じる
+    const made = () => JSON.parse(fs.readFileSync(path.join(data, 'settings.json'))).panes.find((p) => p.place === 'ssh' && p.agent === 'custom' && !p.prep);
+    await until('作ったセッションを一覧で確かめる', async () => made().seen === true, 45000);
+    const madeName = made().tmux;
+    // 閉じている間に終わったセッションは、開き直すと作り直さずに閉じる
+    await openAuto();
+    await sleep(400); await app.close();
+    tm('kill-session', '-t', `=${auto}`); tm('kill-session', '-t', `=${madeName}`);
+    ({ app, page } = await open());
+    await until('閉じている間に終わった画面は消える', async () => (await count()) === 5, 30000);
+    assert.doesNotMatch(tm('ls'), new RegExp(`${madeName}|${auto}`)); console.log('ok 終わったエージェントは立ち上がり直さない');
   } catch (e) { await page.screenshot({ path: path.join(shots, 'fail.png') }).catch(() => {}); console.error(e); process.exitCode = 1; }
   finally {
     await app.close().catch(() => {}); sshd.kill(); deckServer.close();

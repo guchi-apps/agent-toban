@@ -15,6 +15,8 @@ let home = '', workRoot = '', sep = '/';
 const views = new Map(); // pane.id -> 画面側の実体（端末・状態）
 const remote = new Map(); // host.target -> { sessions, error, loading }
 let focused = null;
+// これより早く終わったものは自動で閉じない（コマンドが無いなどのエラー表示が消えないように）
+const QUICK_EXIT = 10000;
 
 let saveTimer;
 function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => bridge.save(state), 200); }
@@ -77,12 +79,14 @@ async function start(pane, resume) {
   v.over?.remove(); v.over = null;
   refit(v);
   setStatus(v, 'starting');
-  v.running = true; v.lastOut = Date.now(); // 起動直後の出力・入力を取りこぼさない
+  v.running = true; v.lastOut = v.startedAt = Date.now(); // 起動直後の出力・入力を取りこぼさない
   try {
     await bridge.start(pane.id, pane, { cols: v.term.cols, rows: v.term.rows, resume });
     bridge.resize(pane.id, v.term.cols, v.term.rows); // 起動中に変わったサイズを反映
     pane.started = true; save();
     learnRepo(pane);
+    // 接続先のセッションは、一覧で一度確かめてから「無くなったら閉じる」対象にする
+    if (pane.place === 'ssh' && !pane.attach && !pane.seen) setTimeout(() => refreshHost(pane.host), QUICK_EXIT + 2000);
   } catch (e) { v.running = false; stopped(v, cleanErr(e), !resume); }
 }
 
@@ -127,7 +131,11 @@ bridge.onExit((id, code) => {
   if (ssh && code === 255) msg = 'SSH接続が切れました。接続先のエージェントは動き続けています。';
   else if (code === 9009 || code === 127 || (code === 1 && /認識されていません|not recognized/.test(tailText(v)))) msg = `${AGENTS[v.pane.agent]} のコマンドが見つかりません。インストールして、アプリを開き直してください。`;
   stopped(v, msg);
-  if (ssh) refreshHost(v.pane.host);
+  // 接続先は、切れただけか終わったのかを一覧で確かめる（refreshHost が閉じる）。取得中の一覧は終了前のものかもしれない
+  if (ssh) {
+    const r = remote.get(v.pane.host);
+    if (r?.loading) r.stale = true; else refreshHost(v.pane.host);
+  } else if (code === 0 && Date.now() - v.startedAt >= QUICK_EXIT) removePane(id, false);
 });
 bridge.onFocusPane((id) => focusPane(id));
 
@@ -154,14 +162,15 @@ async function endPane(id) {
   await removePane(id);
 }
 
-async function removePane(id) {
+// grab: 次の画面に入力の焦点を移すか。自動で閉じるときは移さない（打ちかけの Enter が別のエージェントに届かないように）
+async function removePane(id, grab = true) {
   const v = views.get(id); if (!v) return;
   const local = v.pane.place !== 'ssh';
   await bridge.kill(id);
   if (!views.has(id)) return;
   v.term.dispose(); v.root.remove(); views.delete(id);
   state.panes = state.panes.filter((p) => p.id !== id);
-  if (focused === id) { focused = null; const next = orderedPanes()[0]; if (next) focusPane(next.id); }
+  if (focused === id) { focused = null; const next = orderedPanes()[0]; if (next) focusPane(next.id, grab); }
   layout(); save();
   if (!local) refreshHost(v.pane.host);
 }
@@ -454,10 +463,22 @@ async function refreshHost(target) {
   const res = await bridge.listRemote(target);
   if (cur.stale) { cur.loading = false; return refreshHost(target); }
   remote.set(target, res);
+  if (res.sessions) closeGone(target, res.sessions);
   for (const s of res.sessions || []) {
     for (const p of state.panes) if (p.place === 'ssh' && p.host === target && p.tmux === s.name) { setRepo(p, s.repo); setTopic(p, s.topic); }
   }
   renderSide();
+}
+// 一覧で存在を確かめたことのあるセッションが無くなり、画面も止まっていれば閉じる。
+// 一度も確かめていないもの（準備中・すぐ失敗したもの）は、メッセージを読めるように残す
+function closeGone(target, sessions) {
+  for (const v of views.values()) {
+    const p = v.pane;
+    if (p.place !== 'ssh' || p.host !== target) continue;
+    if (sessions.some((s) => s.name === p.tmux)) {
+      if (!p.seen && !p.attach && Date.now() - v.startedAt >= QUICK_EXIT) { p.seen = true; save(); }
+    } else if ((p.seen || p.attach) && v.status === 'stopped' && !v.ending) removePane(p.id, false);
+  }
 }
 async function removeHost(h) {
   if (!(await confirmBox(`「${h.name}」を一覧から削除しますか？`, '接続先で動いているエージェントには影響しません。', '削除'))) return;
