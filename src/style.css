@@ -133,6 +133,7 @@ h2 { font-size: 12px; font-weight: 700; color: var(--dim); margin: 0 0 3px 6px; 
 .list button[aria-current=true] { background: var(--select); }
 .list .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list button.closed .name { color: var(--closed); }
+.list .num { color: var(--dim); margin-right: 6px; font-variant-numeric: tabular-nums; }
 .list .meta { grid-column: 2; display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 11px; color: var(--dim); }
 .list .dev { border: 1px solid #3d4552; border-radius: var(--r-sm); padding: 0 5px; line-height: 16px; color: #b9c0cb; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list button[aria-current=true] .dev { border-color: #6b7486; color: var(--ink); }
