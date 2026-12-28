@@ -181,13 +181,21 @@ const toggleMaxShot = async (page, i, file) => {
     fs.mkdirSync(issueLog, { recursive: true });
     const log = path.join(issueLog, 's.jsonl');
     fs.writeFileSync(log, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'q1', name: 'ExitPlanMode', input: { plan: '# Issue 246 の計画' } }] } }) + '\n');
-    tm('new-session', '-d', '-s', 'sample-issue-246', '-c', issueDir, 'echo Running PreToolUse hook; sleep 600');
+    // 本文に番号付きの並びがあり、作業中の表示の経過秒が動き続ける画面
+    tm('new-session', '-d', '-s', 'sample-issue-246', '-c', issueDir, `printf '1. 調べる\\n2. 直す\\n'; i=0; while [ $i -lt 600 ]; do i=$((i+1)); printf '\\r✻ Running PreToolUse hook… (%ds)' $i; sleep 1; done`);
     await page.locator('#hosts button', { hasText: '更新' }).click();
     await page.locator('#hosts .list button', { hasText: 'sample-issue-246' }).click();
     const ip = page.locator('.pane').nth(6);
     await until('IssueDeck のペイン名', async () => (await ip.locator('.title').innerText()) === '#246 sample');
     await until('会話ログで確認待ちになる', async () => (await status(page, 6)) === 'waiting', 20000);
     assert.match(await ip.locator('.card-body').innerText(), /Issue 246 の計画/);
+    await sleep(1500);
+    for (let i = 0; i < 20; i++) {
+      assert.equal(await status(page, 6), 'waiting');
+      assert.equal(await ip.locator('.card-body').count(), 1);
+      await sleep(300);
+    }
+    console.log('ok 番号付きの並びと作業中の表示があっても確認待ちのまま');
     await toggleMaxShot(page, 6, '6-issuedeck-card.png');
 
     // 「IssueDeck で答える」: 初回は IssueDeck の場所を聞き、右の枠に Issue を開く（Toban の画面に重ねた別の WebContents）

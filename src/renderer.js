@@ -1,5 +1,5 @@
 'use strict';
-/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, classify, choices, bridge */
+/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, classify, choices, confirmText, bridge */
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const AGENTS = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini', shell: 'ターミナル', custom: 'その他' };
@@ -229,13 +229,15 @@ function tick() {
 // 選択肢を画面から取るのは、いま端末が受け付けている入力とずれないようにするため
 const KIND = { plan: '計画の確認', question: '質問', tool: '許可の確認' };
 const issueUrl = (i) => (deckRoot() ? `${deckRoot()}/issues/${i.repo}/${i.number}` : '');
-const issueWaiting = (v) => !!v.pane.issue && (['plan', 'question'].includes(v.info?.kind) || !!v.info?.waits);
+// 状態の判定には v.wait を使う。カードに出す v.info は画面の確認が変わると消すので、根拠にすると状態が往復する
+const issueWaiting = (v) => !!v.pane.issue && (['plan', 'question'].includes(v.wait?.kind) || !!v.wait?.waits);
 function pollIssue(v, now) {
   if (v.fetching || now - (v.polledAt || 0) < 10000) return;
   v.fetching = true; v.polledAt = now;
   const screen = v.screen;
   bridge.pending(v.pane).catch(() => null).then((info) => {
     v.fetching = false;
+    v.wait = info;
     // 読んでいる間に画面の確認が変わったら、古い内容は捨てて読み直す
     if (v.screen !== screen) { v.polledAt = 0; return; }
     if (JSON.stringify(info) !== JSON.stringify(v.info)) { v.info = info; v.cardKey = ''; }
@@ -251,8 +253,8 @@ function dropCard(v) {
 function updateCard(v) {
   if (v.cardOff) return;
   const text = tailText(v, 40), c = choices(text);
-  // 選択肢が同じでも確認の本文が変われば別の確認。カーソルの移動は無視する
-  const screen = c ? text.replace(/^[\s│|]*[❯›>●]?\s*(?=\d)/gm, '') : '';
+  // 選択肢が同じでも確認の本文が変われば別の確認
+  const screen = confirmText(text);
   if (screen !== v.screen) {
     v.screen = screen;
     if (screen) { v.info = undefined; v.polledAt = 0; v.cardKey = ''; }
