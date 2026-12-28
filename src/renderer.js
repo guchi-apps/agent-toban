@@ -915,7 +915,8 @@ function drawUpdate(u) {
   $('#ver-text').textContent = text || '';
   $('#ver-check').hidden = ['checking', 'downloading', 'ready'].includes(u.state);
   $('#update').hidden = u.state !== 'ready';
-  $('#update').textContent = `再起動して${u.version}に更新`;
+  $('#update').title = `再起動して${u.version}に更新`;
+  $('#update').replaceChildren(el('span', { className: 'long', textContent: `再起動して${u.version}に` }), '更新');
 }
 bridge.onUpdate(drawUpdate);
 $('#ver-check').onclick = () => bridge.checkUpdate();

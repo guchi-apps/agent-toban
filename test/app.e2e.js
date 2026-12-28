@@ -369,7 +369,7 @@ const copyImage = (page) => page.evaluate(async () => {
     const auto = `toban-e2e-auto-${process.pid}`;
     const openAuto = async () => {
       tm('new-session', '-d', '-s', auto, '-c', proj, `${bin}/claude`);
-      await page.locator('#hosts button', { hasText: '更新' }).click();
+      await refreshHosts(page);
       await page.locator(`#session-list button[data-tmux="${auto}"]`).click();
       await until('接続先のセッションを開く', async () => (await count()) === 7 && /ARGS/.test(await text(page, 6)));
     };

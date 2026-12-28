@@ -27,10 +27,11 @@ button.icon:hover, button.icon[aria-pressed=true] { background: var(--raise); co
 /* ===== 左：最小限のヘッダー ＋ 1枚表示 ===== */
 main { order: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
 #bar { display: flex; align-items: center; gap: 8px; height: 46px; padding: 0 12px; border-bottom: 1px solid var(--line); }
-#summary { flex: 1; margin: 0; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#summary { flex: 1; min-width: 7.5em; margin: 0; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #summary b { color: var(--wait); }
-/* 幅が足りないときは、件数と更新ボタンの文字を省略する */
-#update { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 幅が足りないときは、更新ボタンを「更新」だけにして件数を残す */
+#update { flex: none; white-space: nowrap; }
+@media (max-width: 900px) { #update .long { display: none; } }
 #cast-toggle, #open-deck, #settings { flex: none; white-space: nowrap; }
 /* 接続できない接続先があるときの印 */
 #settings { position: relative; }

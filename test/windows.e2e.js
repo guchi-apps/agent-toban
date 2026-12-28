@@ -84,6 +84,7 @@ const add = async (page, agent, _title, command) => {
     await until('ペインを閉じる', async () => (await page.locator('.pane').count()) === 2);
 
     await page.click('#settings'); await page.click('#ver-check', { timeout: 5000 }).catch(() => {}); // 起動10秒後の自動確認が先に走っていれば不要
+    await page.click('#dlg-settings [data-close]');
     await until('更新の準備ができる', async () => (await page.locator('#update').innerText()).includes(next) && page.locator('#update').isVisible(), 120000);
     await page.screenshot({ path: path.join(shots, 'windows.png') });
     await page.click('#update'); await page.click('#c-yes');
