@@ -98,6 +98,11 @@ test('会話ログから、答えを待っている呼び出しを取り出す',
   assert.equal(q.kind, 'question'); assert.deepEqual(q.questions[0].options, [{ label: 'A', description: '速い' }, { label: 'B', description: '' }]);
   assert.deepEqual(pendingFromTranscript(use('d', 'Bash', { command: 'rm -rf dist', description: 'x' })), { kind: 'tool', tool: 'Bash', detail: 'rm -rf dist' });
   assert.equal(pendingFromTranscript('not json\n'), null);
+  // 未回答が2件以上あると、端末がどれを確認しているか分からないので内容を返さない
+  const two = [use('e', 'Bash', { command: 'ls' }), use('f', 'Bash', { command: 'rm -rf dist' })].join('\n');
+  assert.deepEqual(pendingFromTranscript(two), { kind: 'multiple', waits: false });
+  assert.deepEqual(pendingFromTranscript(two + '\n' + res('e')), { kind: 'tool', tool: 'Bash', detail: 'rm -rf dist' });
+  assert.deepEqual(pendingFromTranscript(two + '\n' + use('g', 'ExitPlanMode', { plan: 'x' })), { kind: 'multiple', waits: true });
   assert.throws(() => transcriptScript({ sessionId: '../../etc/passwd' }));
 });
 

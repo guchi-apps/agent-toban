@@ -40,6 +40,18 @@
     if (yn) return { question: yn, options: [{ key: 'y\r', label: 'はい (y)' }, { key: 'n\r', label: 'いいえ (n)' }] };
     return null;
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = { classify, choices };
-  else { root.classify = classify; root.choices = choices; }
+  // 確認が変わったかを比べるための、選択肢とその上の本文。下の行と、経過秒が動く作業中の表示は含めない
+  function confirmText(text) {
+    const lines = String(text || '').split('\n').filter((l) => !BUSY.some((r) => r.test(l)));
+    const found = choices(lines.join('\n'));
+    if (!found) return '';
+    const num = (l) => l.match(ITEM)?.[2];
+    let start = lines.findLastIndex((l) => num(l) === '1'), end = start, n = 1;
+    for (let i = start + 1; start >= 0 && i < lines.length; i++) if (Number(num(lines[i])) === n + 1) { n++; end = i; }
+    if (n < 2) start = end = lines.findLastIndex((l) => /\(y\/n\)|\[y\/n\]/i.test(l));
+    // カーソルの移動は無視する
+    return lines.slice(Math.max(0, start - 12), end + 1).join('\n').replace(/^[\s│|]*[❯›>●]?\s*(?=\d)/gm, '');
+  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = { classify, choices, confirmText };
+  else { root.classify = classify; root.choices = choices; root.confirmText = confirmText; }
 })(typeof window !== 'undefined' ? window : globalThis);
