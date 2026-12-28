@@ -42,7 +42,8 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -SshHost user@100.64.0.1 -S
 SSH 接続先の一覧で、tmux 名が `<repo>-issue-<番号>` のセッションは IssueDeck のものとして扱う（owner は作業フォルダの `origin` から取る）。開くとペイン名が `#<番号> <repo>` になる。
 
 - IssueDeck のセッションの計画・質問は、フックが IssueDeck の返事を待つあいだ端末に選択肢を出さない。そこで作業フォルダの会話ログを10秒ごとに読み、答え待ちなら「確認待ち」にしてカードに中身を出す
-- 答えるのは IssueDeck の画面（「IssueDeck で答える」で `<IssueDeck>/issues/<owner>/<repo>/<番号>` を開く）。IssueDeck の回答の受け口はログインした本人だけが使えるもので、Toban から代わりに送ることはしない
+- 答えるのは IssueDeck の画面。「IssueDeck で答える」で、右の枠に `<IssueDeck>/issues/<owner>/<repo>/<番号>` を開く。IssueDeck の回答の受け口はログインした本人だけが使えるもので、Toban から代わりに送ることはしない
+- 右の枠はサイドバーの「IssueDeck を開く」（Ctrl+Shift+D）でも開ける。ログインは Toban 専用の保存領域に残るので、初回だけ IssueDeck にログインする。新しいウィンドウを開くリンクはいつものブラウザで開く
 - IssueDeck で「端末で答える」を選ぶと端末に選択肢が出て、いつものボタンで答えられる
 - IssueDeck の場所は設定ファイルの `issueDeckUrl`（既定 `https://issuedeck.gucchii.com`）
 
@@ -54,6 +55,7 @@ SSH 接続先の一覧で、tmux 名が `<repo>-issue-<番号>` のセッショ�
 | Ctrl+1〜9 / Ctrl+Tab | ペインを切り替え |
 | Ctrl+Shift+M | 拡大 / 戻す |
 | Ctrl+Shift+B | まとめて指示 |
+| Ctrl+Shift+D | IssueDeck の枠を開く / 閉じる |
 | Shift+Enter | 改行 |
 | Ctrl+C | 選択中はコピー、それ以外は中断 |
 

@@ -22,7 +22,8 @@ button.danger { background: var(--stop); color: #2b0f0a; font-weight: 700; }
 
 #side { background: var(--panel); padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
 #new { padding: 9px; flex: none; }
-#add-host { align-self: flex-start; padding: 4px 6px; }
+#add-host, #open-deck { align-self: flex-start; padding: 4px 6px; }
+#open-deck { margin-top: auto; }
 #hosts { display: grid; gap: 18px; }
 h2 { font-size: 12px; font-weight: 400; color: var(--dim); margin: 0 0 4px; }
 .host-head { display: flex; align-items: center; gap: 2px; }
@@ -90,6 +91,16 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; posit
 #grid.max .pane:not(.maxed) { display: none; }
 #grid.max { grid-template-columns: minmax(0, 1fr) !important; }
 #grid.max .pane { grid-column: auto !important; }
+
+body.deck-open { grid-template-columns: 248px minmax(360px, 1fr) minmax(420px, 42%); }
+#deck { display: flex; flex-direction: column; min-width: 0; background: var(--panel); border-left: 2px solid var(--line); }
+#deck header { display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 12px; }
+#deck header b { color: var(--ink); }
+#deck-url { flex: 1; min-width: 0; color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-left: 6px; }
+#deck header button { padding: 3px 8px; font-size: 12px; }
+#deck-body { flex: 1; min-height: 0; background: #fff; position: relative; }
+#deck-msg { position: absolute; inset: 0; margin: 0; padding: 20px; color: var(--dim); background: var(--screen); }
+#deck-msg:empty { display: none; }
 
 #empty { position: absolute; inset: 48px 0 0; display: grid; place-content: center; justify-items: start; gap: 10px; }
 #empty h1 { margin: 0; font-size: 22px; }

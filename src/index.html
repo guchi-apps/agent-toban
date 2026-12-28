@@ -16,6 +16,7 @@
   </section>
   <section id="hosts"></section>
   <button id="add-host" class="quiet">SSH接続先を追加</button>
+  <button id="open-deck" class="quiet" title="Ctrl+Shift+D">IssueDeck を開く</button>
 </aside>
 <main>
   <header id="bar">
@@ -42,6 +43,18 @@
     </div>
   </form>
 </main>
+
+<aside id="deck" hidden aria-label="IssueDeck">
+  <header>
+    <b>IssueDeck</b>
+    <span id="deck-url"></span>
+    <button class="quiet" id="deck-back" title="戻る">←</button>
+    <button class="quiet" id="deck-reload" title="読み直す">↻</button>
+    <button class="quiet" id="deck-ext" title="いつものブラウザで開く">ブラウザで開く</button>
+    <button class="quiet" id="deck-close" title="Ctrl+Shift+D">閉じる</button>
+  </header>
+  <div id="deck-body"><p id="deck-msg"></p></div>
+</aside>
 
 <dialog id="dlg-new">
   <form method="dialog">

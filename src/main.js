@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, clipboard } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Notification, Menu, clipboard } = require('electron');
 const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -68,7 +68,7 @@ function createWindow() {
     if (r !== 0) e.preventDefault();
   });
   win.on('closed', () => {
-    win = null;
+    win = null; deck = null;
     for (const { proc } of ptys.values()) { try { proc.kill(); } catch { /* 既に終了済み */ } }
     ptys.clear();
   });
@@ -183,6 +183,46 @@ ipcMain.handle('transcript:pending', async (_e, pane) => {
     } else return null;
     return pendingFromTranscript(text);
   } catch { return null; }
+});
+
+/* ---------- IssueDeck の埋め込み ----------
+ * 右の枠に IssueDeck を開く。ログインは専用の保存領域（persist:issuedeck）に残る。
+ * Toban の画面（renderer）とは別の WebContents で、Toban 側の bridge やファイルには触れない。
+ * 新しいウィンドウを開くリンクは既定のブラウザへ回す */
+let deck = null;
+const httpUrl = (u) => { try { const x = new URL(String(u)); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
+function deckView() {
+  if (deck && !deck.webContents.isDestroyed()) return deck;
+  deck = new WebContentsView({ webPreferences: { partition: 'persist:issuedeck', sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  const wc = deck.webContents;
+  // 埋め込みのブラウザとして扱われてログインを断られないよう、Electron と Toban の名前は外す
+  wc.setUserAgent(wc.getUserAgent().replace(/\s(Electron|Agent Toban|agent-toban)\/\S+/gi, ''));
+  wc.setWindowOpenHandler(({ url }) => { if (httpUrl(url)) shell.openExternal(url); return { action: 'deny' }; });
+  wc.on('will-navigate', (e, url) => { if (!httpUrl(url)) e.preventDefault(); });
+  wc.on('did-navigate', () => send('deck:url', wc.getURL()));
+  wc.on('did-navigate-in-page', () => send('deck:url', wc.getURL()));
+  wc.on('did-fail-load', (_e, code, desc, url, main) => { if (main && code !== -3) send('deck:error', `${desc}（${url}）`); });
+  deck.setVisible(false);
+  win.contentView.addChildView(deck);
+  return deck;
+}
+ipcMain.handle('deck:open', (_e, url) => {
+  const u = httpUrl(url);
+  if (!u) throw new Error(`IssueDeck の URL が正しくありません: ${url}`);
+  const v = deckView();
+  if (v.webContents.getURL() !== u) v.webContents.loadURL(u).catch(() => { /* did-fail-load で伝える */ });
+});
+ipcMain.on('deck:layout', (_e, r) => {
+  if (!deck) return;
+  const ok = r && r.width > 0 && r.height > 0;
+  if (ok) deck.setBounds({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) });
+  deck.setVisible(!!ok);
+});
+ipcMain.on('deck:nav', (_e, what) => {
+  const wc = deck?.webContents; if (!wc) return;
+  if (what === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+  if (what === 'reload') wc.reload();
+  if (what === 'external' && httpUrl(wc.getURL())) shell.openExternal(wc.getURL());
 });
 
 ipcMain.handle('dialog:dir', async (_e, current) => {

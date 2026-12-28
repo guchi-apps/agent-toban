@@ -68,6 +68,9 @@ const makeRepo = (base) => {
   fs.rmSync(seed, { recursive: true, force: true });
 };
 const remoteName = `toban-e2e-${process.pid}`;
+// 偽の IssueDeck
+const deckServer = require('node:http').createServer((req, res) => { res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(`<!doctype html><title>IssueDeck</title><body style="font:16px sans-serif;padding:20px"><h1>#246 計画の承認を待っています</h1><p>${req.url}</p><button>承認する</button> <button>修正を依頼</button> <button>端末で答える</button>`); }).listen(0, '127.0.0.1');
+const deckPort = () => deckServer.address().port;
 // 接続先（root）の会話ログの置き場。IssueDeck のセッションの作業フォルダから決まる
 const issueLog = path.join('/root/.claude/projects', path.join(tmp, 'issue-wt').replace(/[^A-Za-z0-9]/g, '-'));
 const toggleMaxShot = async (page, i, file) => {
@@ -185,11 +188,37 @@ const toggleMaxShot = async (page, i, file) => {
     assert.match(await ip.locator('.card-body').innerText(), /Issue 246 の計画/);
     assert.equal(await ip.locator('.card button', { hasText: 'IssueDeck で答える' }).getAttribute('title'), 'https://issuedeck.gucchii.com/issues/someone/sample/246');
     await toggleMaxShot(page, 6, '6-issuedeck-card.png');
+
+    // 「IssueDeck で答える」で右の枠に IssueDeck が開く（Toban の画面に重ねた別の WebContents）
+    await page.evaluate((u) => { state.issueDeckUrl = u; }, `http://127.0.0.1:${deckPort()}`);
+    await ip.locator('button', { hasText: '拡大' }).click();
+    await until('カードを描き直す', async () => (await ip.locator('.card button', { hasText: 'IssueDeck で答える' }).getAttribute('title')).startsWith('http://127.0.0.1'));
+    await ip.locator('.card button', { hasText: 'IssueDeck で答える' }).click();
+    const deckView = () => app.evaluate(({ BrowserWindow }) => {
+      const v = BrowserWindow.getAllWindows()[0].contentView.children[0];
+      return v && { url: v.webContents.getURL(), bounds: v.getBounds(), visible: v.getVisible() };
+    });
+    await until('IssueDeck の Issue が開く', async () => (await deckView())?.url.endsWith('/issues/someone/sample/246'));
+    await until('枠に重なる', async () => {
+      const [d, r] = [await deckView(), await page.locator('#deck-body').boundingBox()];
+      return d.visible && Math.abs(d.bounds.x - r.x) <= 1 && Math.abs(d.bounds.width - r.width) <= 1 && d.bounds.height > 300;
+    });
+    assert.match(await page.locator('#deck-url').innerText(), /\/issues\/someone\/sample\/246$/);
+    await page.screenshot({ path: path.join(shots, '7-deck-app.png') });
+    fs.writeFileSync(path.join(shots, '7-deck-view.png'), await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].contentView.children[0].webContents.capturePage()).toPNG().toString('base64')), 'base64');
+    fs.writeFileSync(path.join(shots, '7-deck-bounds.json'), JSON.stringify((await deckView()).bounds));
+    await page.click('#new');
+    await until('ダイアログの間は隠れる', async () => !(await deckView()).visible);
+    await page.keyboard.press('Escape');
+    await until('閉じると戻る', async () => (await deckView()).visible);
+    await page.click('#deck-close');
+    await until('枠を閉じると消える', async () => !(await deckView()).visible && await page.locator('#deck').isHidden());
+    await ip.locator('button', { hasText: '戻す' }).click();
     fs.appendFileSync(log, JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'ok' }] } }) + '\n');
     await until('IssueDeck で答えると確認待ちが解ける', async () => (await status(page, 6)) !== 'waiting' && (await ip.locator('.card').count()) === 0, 20000);
   } catch (e) { await page.screenshot({ path: path.join(shots, 'fail.png') }).catch(() => {}); console.error(e); process.exitCode = 1; }
   finally {
-    await app.close().catch(() => {}); sshd.kill();
+    await app.close().catch(() => {}); sshd.kill(); deckServer.close();
     for (const s of tm('ls', '-F', '#{session_name}').trim().split('\n')) if (/^(sample-issue-24[56]|toban-custom-)/.test(s)) tm('kill-session', '-t', `=${s}`);
     fs.rmSync(issueLog, { recursive: true, force: true });
     for (const d of [`/root/agent-work/${remoteName}`, ...['', '-origin.git', '-worktrees'].map((x) => `/root/apps/${remoteName}${x}`)]) fs.rmSync(d, { recursive: true, force: true });

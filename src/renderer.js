@@ -275,7 +275,7 @@ function drawCard(v, c) {
   const issue = v.pane.issue;
   if (issue) {
     const url = issueUrl(issue);
-    acts.append(el('button', { className: c ? '' : 'primary', textContent: 'IssueDeck で答える', title: url, onclick: () => window.open(url) }));
+    acts.append(el('button', { className: c ? '' : 'primary', textContent: 'IssueDeck で答える', title: url, onclick: () => openDeck(url) }));
   }
   if (c && !multi) {
     for (const o of c.options) {
@@ -468,11 +468,44 @@ $('#cast').onsubmit = (e) => {
   $('#cast-text').value = '';
 };
 
+/* ---------- IssueDeck の枠 ----------
+ * 中身は main 側の WebContentsView で、Toban の画面より手前に描かれる。
+ * 枠（#deck-body）の位置と大きさを送って重ね、ダイアログを開いている間は隠す */
+const deckRoot = () => String(state.issueDeckUrl || '').replace(/\/+$/, '');
+function deckLayout() {
+  const shown = !$('#deck').hidden && !document.querySelector('dialog[open]') && !$('#deck-msg').textContent;
+  const r = $('#deck-body').getBoundingClientRect();
+  bridge.deckLayout(shown ? { x: r.left, y: r.top, width: r.width, height: r.height } : null);
+}
+async function openDeck(url) {
+  $('#deck-msg').textContent = '';
+  $('#deck').hidden = false; document.body.classList.add('deck-open');
+  try { await bridge.deckOpen(url || deckRoot()); } catch (e) { $('#deck-msg').textContent = cleanErr(e); }
+  requestAnimationFrame(deckLayout);
+}
+function closeDeck() {
+  $('#deck').hidden = true; document.body.classList.remove('deck-open'); deckLayout();
+  // 答えてから閉じたなら、待ちが解けたかをすぐ確かめる
+  for (const v of views.values()) if (v.pane.issue) v.polledAt = 0;
+  if (focused) views.get(focused)?.term.focus();
+}
+const toggleDeck = () => ($('#deck').hidden ? openDeck() : closeDeck());
+new ResizeObserver(deckLayout).observe($('#deck-body'));
+window.addEventListener('resize', deckLayout);
+new MutationObserver(deckLayout).observe(document.body, { subtree: true, attributeFilter: ['open'] });
+bridge.onDeckUrl((u) => { $('#deck-url').textContent = u; $('#deck-url').title = u; });
+bridge.onDeckError((m) => { $('#deck-msg').textContent = `開けませんでした: ${m}`; deckLayout(); });
+$('#open-deck').onclick = () => openDeck();
+$('#deck-close').onclick = closeDeck;
+$('#deck-back').onclick = () => bridge.deckNav('back');
+$('#deck-reload').onclick = () => { $('#deck-msg').textContent = ''; deckLayout(); bridge.deckNav('reload'); };
+$('#deck-ext').onclick = () => bridge.deckNav('external');
+
 /* ---------- キー操作・表示設定 ---------- */
 function shortcut(e) {
   if (e.isComposing || !e.ctrlKey || e.altKey) return false;
   if (e.shiftKey) {
-    const f = { KeyN: openNew, KeyM: () => focused && toggleMax(focused), KeyB: toggleCast }[e.code];
+    const f = { KeyN: openNew, KeyM: () => focused && toggleMax(focused), KeyB: toggleCast, KeyD: toggleDeck }[e.code];
     if (f) { f(); return true; }
   }
   if (e.key === 'Tab' && state.panes.length) {
