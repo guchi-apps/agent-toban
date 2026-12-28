@@ -172,10 +172,10 @@ function parseRepos(out) {
 // 接続先の tmux セッション一覧と、それぞれの画面末尾を1回の ssh で取る。標準入力で sh に渡す
 const LIST_SCRIPT = `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin
 command -v tmux >/dev/null 2>&1 || { echo '@@NOTMUX'; exit 0; }
-f='#{session_name}|#{session_activity}|#{session_path}'
-if ! s=$(tmux -u list-sessions -F "$f" 2>/dev/null); then
+fmt='#{session_name}|#{session_activity}|#{session_path}'
+if ! s=$(tmux -u list-sessions -F "$fmt" 2>/dev/null); then
 # サーバーが動いていないだけなら0件。それ以外の失敗を0件にすると、開いている画面が閉じてしまう
-m=$(tmux -u list-sessions -F "$f" 2>&1 >/dev/null)
+m=$(tmux -u list-sessions -F "$fmt" 2>&1 >/dev/null)
 case $m in *'no server running'*|*'no sessions'*|*'(No such file or directory)'*) s= ;; *) printf '@@ERR|%s\\n' "$m"; exit 0 ;; esac
 fi
 [ -n "$s" ] && printf '%s\\n' "$s" | while IFS= read -r l; do
