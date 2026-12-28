@@ -143,6 +143,7 @@ async function endPane(id) {
     }
     const r = remote.get(p.host);
     if (r?.sessions) r.sessions = r.sessions.filter((s) => s.name !== p.tmux);
+    if (r?.loading) r.stale = true; // 取得中の一覧は終了前のものかもしれないので、捨てて取り直させる
   }
   await removePane(id);
 }
@@ -411,8 +412,10 @@ function openRemote(h, s) {
 async function refreshHost(target) {
   const r = remote.get(target) || {};
   if (r.loading || !state.hosts.some((h) => h.target === target)) return;
-  remote.set(target, { ...r, loading: true });
+  const cur = { ...r, loading: true, stale: false };
+  remote.set(target, cur);
   const res = await bridge.listRemote(target);
+  if (cur.stale) { cur.loading = false; return refreshHost(target); }
   remote.set(target, res);
   for (const s of res.sessions || []) {
     for (const p of state.panes) if (p.place === 'ssh' && p.host === target && p.tmux === s.name) setRepo(p, s.repo);
@@ -481,20 +484,17 @@ function repoRows() {
   const recent = state.recentRepos.filter(hit).slice(0, n ? undefined : 5);
   const rows = [...recent.map((name) => ({ name, ...known.get(name), group: '最近使った' })),
     ...list.filter((r) => hit(r.name) && !recent.includes(r.name)).map((r) => ({ ...r, group: 'すべて（更新が新しい順）' }))];
-  // 打った owner/repo が一覧に無いときは、そのまま使う行を足す（他人の公開リポジトリなど）
+  // 打った owner/repo が一覧に無いときは、そのまま使う行を先頭に足す（他人の公開リポジトリなど）。
+  // 打ちかけとは区別できないので、名前の似た別のリポジトリを黙って選ばないほうを取る
   const typed = repoOf($('#f-repo').value);
-  if (typed && !rows.some((r) => r.name.toLowerCase() === typed.toLowerCase())) {
-    const row = { name: typed, group: '入力したまま使う', typed: true };
-    if (/^https:/.test($('#f-repo').value.trim())) rows.unshift(row); else rows.push(row);
-  }
+  if (typed && !rows.some((r) => r.name.toLowerCase() === typed.toLowerCase())) rows.unshift({ name: typed, group: '入力したまま使う' });
   return rows;
 }
 // 追加されるリポジトリ。一覧で印の付いている行と必ず一致させる
 function chosenRepo(rows = repoRows()) {
   if (picked && rows.some((r) => r.name === picked)) return picked;
   const n = needle();
-  // 打ちかけの「owner/re」より、一覧の候補を先にする（足した行を使うには、その行を選ぶ）
-  return (rows.find((r) => !r.typed && r.name.toLowerCase() === n) || rows[0])?.name || null;
+  return (rows.find((r) => r.name.toLowerCase() === n) || rows[0])?.name || null;
 }
 const age = (iso) => {
   const h = (Date.now() - Date.parse(iso)) / 3600000;

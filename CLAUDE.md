@@ -9,6 +9,7 @@
 - 利用者の手元に入るのは、アプリの「再起動して◯◯に更新」を押したとき。`main` へのマージ＝配布開始であって、反映完了ではない
 - `package.json` の `version` は公開の仕組みが上げる。Issue の PR では触らない
 - issue-deck が名前で参照しているもの: ワークフロー名 `CI`、ジョブ名 `lint-and-build`、`release-artifacts.yml`・`release-flow-version.yml` のファイル名。変えない
+- `develop` のブランチ保護が必須チェックにしているもの: `CI` のジョブ名 `linux`・`lint-and-build`。変えない（変えると、設定も直すまで PR をマージできなくなる）
 
 ## 見た目を変えるとき
 
