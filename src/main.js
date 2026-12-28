@@ -166,17 +166,21 @@ function localTranscript(sessionId) {
   }
   return best ? readTail(best.f) : '';
 }
-const remoteTranscript = (host, sessionId) => new Promise((resolve) => {
+const remoteTranscript = (host, which) => new Promise((resolve) => {
   let args;
   try { args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), 'sh -s']; } catch { return resolve(''); }
   const child = execFile(sshPath(), args, { timeout: 15000, windowsHide: true, maxBuffer: TRANSCRIPT_BYTES * 2 }, (err, stdout) => resolve(err ? '' : stdout));
   child.stdin.on('error', () => {});
-  child.stdin.end(transcriptScript(sessionId));
+  child.stdin.end(transcriptScript(which));
 });
 ipcMain.handle('transcript:pending', async (_e, pane) => {
-  if (pane.agent !== 'claude' || pane.attach || !UUID_RE.test(pane.sessionId || '')) return null;
   try {
-    const text = pane.place === 'ssh' ? await remoteTranscript(pane.host, pane.sessionId) : localTranscript(pane.sessionId);
+    let text;
+    // IssueDeck が起こしたセッションはIDが分からないので、作業フォルダの最新の会話ログを読む
+    if (pane.issue && pane.place === 'ssh' && pane.dir) text = await remoteTranscript(pane.host, { dir: pane.dir });
+    else if (pane.agent === 'claude' && !pane.attach && UUID_RE.test(pane.sessionId || '')) {
+      text = pane.place === 'ssh' ? await remoteTranscript(pane.host, { sessionId: pane.sessionId }) : localTranscript(pane.sessionId);
+    } else return null;
     return pendingFromTranscript(text);
   } catch { return null; }
 });

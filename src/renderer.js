@@ -10,7 +10,7 @@ const THEME = {
   brightBlack: '#6f868f', brightRed: '#f39a8b', brightGreen: '#a0dbb1', brightYellow: '#f5d385', brightBlue: '#9bc3ee', brightMagenta: '#dab7ea', brightCyan: '#8dd0e0', brightWhite: '#ffffff',
 };
 
-let state = { hosts: [], panes: [], columns: 0, fontSize: 13, recent: [], recentRepos: [], lastNew: {} };
+let state = { hosts: [], panes: [], columns: 0, fontSize: 13, recent: [], recentRepos: [], lastNew: {}, issueDeckUrl: 'https://issuedeck.gucchii.com' };
 let home = '', workRoot = '', sep = '/';
 const views = new Map(); // pane.id -> 画面側の実体（端末・状態）
 const remote = new Map(); // host.target -> { sessions, error, loading }
@@ -201,7 +201,10 @@ function tick() {
   for (const v of views.values()) {
     if (!v.running) continue;
     const plain = v.pane.agent === 'shell' && !v.pane.attach;
-    const s = plain ? 'idle' : classify(tailText(v));
+    if (v.pane.issue) pollIssue(v, now);
+    let s = plain ? 'idle' : classify(tailText(v));
+    // IssueDeck の計画・質問は、フックが IssueDeck の返事を待つあいだ端末に選択肢を出さない。会話ログで待ちを知る
+    if (issueWaiting(v)) s = 'waiting';
     if (s === 'idle') {
       if (v.status === 'idle' || v.status === 'done') continue;
       if (v.status === 'starting') { if (now - v.lastOut > 1500) setStatus(v, 'idle'); continue; }
@@ -225,10 +228,19 @@ function tick() {
 // 何を待っているかは会話ログ（Claude Code のみ）から、押せる選択肢は画面から取る。
 // 選択肢を画面から取るのは、いま端末が受け付けている入力とずれないようにするため
 const KIND = { plan: '計画の確認', question: '質問', tool: '許可の確認' };
+const issueUrl = (i) => `${String(state.issueDeckUrl || '').replace(/\/+$/, '')}/issues/${i.repo}/${i.number}`;
+const issueWaiting = (v) => !!v.pane.issue && ['plan', 'question'].includes(v.info?.kind);
+function pollIssue(v, now) {
+  if (v.fetching || now - (v.polledAt || 0) < 10000) return;
+  v.fetching = true; v.polledAt = now;
+  bridge.pending(v.pane).then((info) => { v.info = info; }, () => { v.info = null; })
+    .finally(() => { v.fetching = false; v.cardKey = ''; });
+}
 function dropCard(v) {
   v.cardOff = false;
   if (!v.card) return;
-  v.card.remove(); v.card = null; v.cardKey = ''; v.info = undefined;
+  v.card.remove(); v.card = null; v.cardKey = '';
+  if (!v.pane.issue) v.info = undefined; // IssueDeck のセッションは pollIssue が持ち続ける
 }
 function updateCard(v) {
   if (v.cardOff) return;
@@ -236,7 +248,7 @@ function updateCard(v) {
   const key = JSON.stringify(c);
   if (key === v.cardKey) return;
   v.cardKey = key;
-  if (v.pane.agent === 'claude' && !v.pane.attach && !v.fetching) {
+  if (v.pane.agent === 'claude' && !v.pane.attach && !v.pane.issue && !v.fetching) {
     v.fetching = true;
     bridge.pending(v.pane).then((info) => { v.info = info; }, () => { v.info = null; })
       .finally(() => { v.fetching = false; if (v.status === 'waiting' && !v.cardOff) drawCard(v, choices(tailText(v, 40))); });
@@ -249,7 +261,7 @@ function drawCard(v, c) {
   const head = el('div', { className: 'card-head' },
     el('b', { textContent: info ? (info.kind === 'tool' ? `${info.tool} の許可` : KIND[info.kind]) : '確認待ち' }),
     el('span', { className: 'q', textContent: c?.question || '' }),
-    el('button', { className: 'quiet', textContent: '端末で答える', title: 'カードを閉じる（端末ではそのまま答えられます）', onclick: () => { v.cardOff = true; v.card?.remove(); v.card = null; v.term.focus(); } }));
+    el('button', { className: 'quiet', textContent: '隠す', title: 'カードを隠す（次に確認を待つまで出しません）', onclick: () => { v.cardOff = true; v.card?.remove(); v.card = null; v.term.focus(); } }));
   const body = [];
   if (info?.kind === 'plan') body.push(el('div', { className: 'card-body plan', textContent: info.plan }));
   if (info?.kind === 'tool' && info.detail) body.push(el('div', { className: 'card-body mono', textContent: info.detail }));
@@ -260,12 +272,19 @@ function drawCard(v, c) {
   }
   const multi = info?.kind === 'question' && info.questions.some((q) => q.multiSelect);
   const acts = el('div', { className: 'card-acts' });
+  const issue = v.pane.issue;
+  if (issue) {
+    const url = issueUrl(issue);
+    acts.append(el('button', { className: c ? '' : 'primary', textContent: 'IssueDeck で答える', title: url, onclick: () => window.open(url) }));
+  }
   if (c && !multi) {
     for (const o of c.options) {
       acts.append(el('button', { className: o.current ? 'primary' : '', textContent: /^\d+$/.test(o.key) ? `${o.key}. ${o.label}` : o.label,
         onclick: () => { if (v.running) bridge.write(v.pane.id, o.key); v.term.focus(); } }));
     }
     acts.append(el('button', { className: 'quiet', textContent: 'Esc', title: 'Esc キーを送る（取り消し・計画を続ける）', onclick: () => { if (v.running) bridge.write(v.pane.id, '\x1b'); v.term.focus(); } }));
+  } else if (issue && !c && issueWaiting(v)) {
+    acts.append(el('span', { className: 'note', textContent: 'IssueDeck の返事を待っています。IssueDeck で「端末で答える」を選ぶと、ここに選択肢が出ます。' }));
   } else acts.append(el('span', { className: 'note', textContent: multi ? '複数選ぶ質問は、端末で選んでから Enter で確定してください。' : '選択肢は端末で選んでください。' }));
   const card = el('section', { className: 'card', ariaLabel: `${v.pane.title} の確認` }, head, ...body, acts);
   if (v.card) v.card.replaceWith(card); else v.box.after(card);
@@ -291,7 +310,7 @@ function drawSide() {
     const body = r.error ? el('p', { className: 'note bad', textContent: `接続できません: ${r.error}` })
       : !r.sessions ? el('p', { className: 'note', textContent: '確認しています…' })
       : !rest.length ? el('p', { className: 'note', textContent: r.sessions.length ? 'すべて開いています' : '動いているセッションはありません' })
-      : el('ul', { className: 'list' }, ...rest.map((s) => item(classify(s.tail.join('\n')), s.name, s.path, () => openRemote(h, s))));
+      : el('ul', { className: 'list' }, ...rest.map((s) => item(classify(s.tail.join('\n')), s.name, s.issue ? `IssueDeck ${s.issue.repo}#${s.issue.number}\n${s.path}` : s.path, () => openRemote(h, s))));
     return el('section', {}, el('div', { className: 'host-head' }, el('h2', { textContent: `${h.name}で動作中`, title: h.target }),
       el('button', { className: 'quiet', textContent: '更新', onclick: () => refreshHost(h.target) }),
       el('button', { className: 'quiet', textContent: '削除', onclick: () => removeHost(h) })), body);
@@ -307,7 +326,7 @@ function drawSide() {
   if (!$('#cast').hidden) drawTargets();
 }
 function openRemote(h, s) {
-  addPane({ id: crypto.randomUUID(), title: s.name, agent: 'shell', place: 'ssh', host: h.target, dir: s.path, tmux: s.name, attach: true });
+  addPane({ id: crypto.randomUUID(), title: s.issue ? `#${s.issue.number} ${s.issue.repo.split('/')[1]}` : s.name, agent: 'shell', place: 'ssh', host: h.target, dir: s.path, tmux: s.name, attach: true, ...(s.issue ? { issue: s.issue } : {}) });
 }
 async function refreshHost(target) {
   const r = remote.get(target) || {};

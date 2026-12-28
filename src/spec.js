@@ -121,10 +121,20 @@ const LIST_SCRIPT = `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin
 command -v tmux >/dev/null 2>&1 || { echo '@@NOTMUX'; exit 0; }
 tmux -u list-sessions -F '#{session_name}|#{session_activity}|#{session_path}' 2>/dev/null | while IFS= read -r l; do
 printf '@@S|%s\\n' "$l"
+p=\${l#*|}; p=\${p#*|}; printf '@@O|%s\\n' "$(git -C "$p" config --get remote.origin.url 2>/dev/null)"
 tmux -u capture-pane -p -t "=\${l%%|*}:" </dev/null 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15
 done
 echo '@@END'
 `;
+
+// IssueDeck が起こしたセッション（tmux 名が "<repo>-issue-<番号>"）なら、どの Issue かを返す。
+// owner は tmux の名前に無いので、作業フォルダの origin から取る
+function issueOf(name, originUrl) {
+  const n = String(name || '').match(/-issue-([1-9]\d{0,8})$/);
+  const m = String(originUrl || '').trim().match(/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/);
+  const repo = m && repoOf(m[1]);
+  return n && repo ? { repo, number: Number(n[1]) } : null;
+}
 
 function parseSessions(out) {
   if (out.includes('@@NOTMUX')) throw new Error('接続先に tmux が入っていません。');
@@ -135,6 +145,10 @@ function parseSessions(out) {
     if (line.startsWith('@@S|')) {
       const [name, activity, ...path] = line.slice(4).split('|');
       list.push({ name, activity: Number(activity) || 0, path: path.join('|'), tail: [] });
+    } else if (line.startsWith('@@O|') && list.length) {
+      const s = list[list.length - 1];
+      const issue = issueOf(s.name, line.slice(4));
+      if (issue) s.issue = issue;
     } else if (list.length) list[list.length - 1].tail.push(line);
   }
   return list;
@@ -174,11 +188,21 @@ function pendingFromTranscript(text) {
   return { kind: 'tool', tool: String(t.name || ''), detail: detail.slice(0, 2000) };
 }
 
-// 接続先で、セッションIDの会話ログの末尾を出す（標準入力で sh に渡す）
-function transcriptScript(sessionId) {
-  if (!UUID_RE.test(sessionId || '')) throw new Error('セッションIDが正しくありません。');
-  return `f=$(ls -t "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/${sessionId}.jsonl 2>/dev/null | head -n 1)\n[ -n "$f" ] && tail -c ${TRANSCRIPT_BYTES} "$f"\nexit 0\n`;
+// 接続先で、会話ログの末尾を出す（標準入力で sh に渡す）。
+// セッションIDが分かればそのファイル、分からなければ（IssueDeck が起こしたセッション）作業フォルダの最新のもの。
+// Claude Code はフォルダごとの置き場の名前を、パスの英数字以外を "-" に置き換えて作る
+function transcriptScript({ sessionId, dir } = {}) {
+  const root = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects';
+  let find;
+  if (sessionId) {
+    if (!UUID_RE.test(sessionId)) throw new Error('セッションIDが正しくありません。');
+    find = `f=$(ls -t ${root}/*/${sessionId}.jsonl 2>/dev/null | head -n 1)`;
+  } else {
+    if (!dir || /[\x00-\x1f]/.test(dir)) throw new Error('作業フォルダが正しくありません。');
+    find = `d=$(printf '%s' ${remoteDir(dir)} | sed 's/[^A-Za-z0-9]/-/g')\nf=$(ls -t ${root}/"$d"/*.jsonl 2>/dev/null | head -n 1)`;
+  }
+  return `${find}\n[ -n "$f" ] && tail -c ${TRANSCRIPT_BYTES} "$f"\nexit 0\n`;
 }
 const TRANSCRIPT_BYTES = 512 * 1024;
 
-module.exports = { pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+module.exports = { issueOf, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

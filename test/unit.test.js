@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
-const { buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, pendingFromTranscript, transcriptScript } = require('../src/spec');
+const { buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT } = require('../src/spec');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
 const { classify, choices } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
@@ -98,5 +98,31 @@ test('会話ログから、答えを待っている呼び出しを取り出す',
   assert.equal(q.kind, 'question'); assert.deepEqual(q.questions[0].options, [{ label: 'A', description: '速い' }, { label: 'B', description: '' }]);
   assert.deepEqual(pendingFromTranscript(use('d', 'Bash', { command: 'rm -rf dist', description: 'x' })), { kind: 'tool', tool: 'Bash', detail: 'rm -rf dist' });
   assert.equal(pendingFromTranscript('not json\n'), null);
-  assert.throws(() => transcriptScript('../../etc/passwd'));
+  assert.throws(() => transcriptScript({ sessionId: '../../etc/passwd' }));
+});
+
+test('IssueDeck のセッションを見分ける', () => {
+  assert.deepEqual(issueOf('aide-issue-245', 'https://github.com/guchi-apps/aide.git'), { repo: 'guchi-apps/aide', number: 245 });
+  assert.deepEqual(issueOf('aide-issue-7', 'git@github.com:guchi-apps/aide.git'), { repo: 'guchi-apps/aide', number: 7 });
+  assert.equal(issueOf('toban-claude-1a2b3c', 'https://github.com/a/b.git'), null);
+  assert.equal(issueOf('aide-issue-245', ''), null);
+  assert.equal(issueOf('aide-issue-245', 'https://gitlab.com/a/b.git'), null);
+  const list = parseSessions('@@S|aide-issue-3|10|/w/aide-worktrees/issue-3\n@@O|https://github.com/g/aide\nline\n@@S|x|11|/z\n@@O|\n@@END\n');
+  assert.deepEqual(list.map((s) => [s.name, s.issue, s.tail]), [['aide-issue-3', { repo: 'g/aide', number: 3 }, ['line']], ['x', undefined, []]]);
+});
+test('接続先の一覧と会話ログのスクリプトは sh として動く', () => {
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-'));
+  try {
+    const wt = path.join(h, 'w', 'aide-worktrees', 'issue-3');
+    fs.mkdirSync(wt, { recursive: true });
+    execFileSync('git', ['init', '-q', wt]); execFileSync('git', ['-C', wt, 'remote', 'add', 'origin', 'https://github.com/g/aide.git']);
+    const tmux = `tmux() { case "$2" in list-sessions) printf 'aide-issue-3|10|${wt}\\n';; capture-pane) echo screen;; esac; }`;
+    const out = execFileSync('sh', ['-c', `${tmux}\n${LIST_SCRIPT}`], { env: { PATH: process.env.PATH, HOME: h } }).toString();
+    assert.deepEqual(parseSessions(out)[0].issue, { repo: 'g/aide', number: 3 });
+    // 作業フォルダから会話ログの置き場を引く（英数字以外は "-"）
+    const proj = path.join(h, '.claude', 'projects', wt.replace(/[^A-Za-z0-9]/g, '-'));
+    fs.mkdirSync(proj, { recursive: true }); fs.writeFileSync(path.join(proj, 'a.jsonl'), 'LOG\n');
+    assert.equal(execFileSync('sh', ['-c', transcriptScript({ dir: wt })], { env: { PATH: process.env.PATH, HOME: h } }).toString(), 'LOG\n');
+    assert.equal(execFileSync('sh', ['-c', transcriptScript({ dir: path.join(h, 'none') })], { env: { PATH: process.env.PATH, HOME: h } }).toString(), '');
+  } finally { fs.rmSync(h, { recursive: true, force: true }); }
 });

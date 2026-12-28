@@ -68,6 +68,13 @@ const makeRepo = (base) => {
   fs.rmSync(seed, { recursive: true, force: true });
 };
 const remoteName = `toban-e2e-${process.pid}`;
+// 接続先（root）の会話ログの置き場。IssueDeck のセッションの作業フォルダから決まる
+const issueLog = path.join('/root/.claude/projects', path.join(tmp, 'issue-wt').replace(/[^A-Za-z0-9]/g, '-'));
+const toggleMaxShot = async (page, i, file) => {
+  await page.locator('.pane').nth(i).locator('button', { hasText: '拡大' }).click();
+  await page.screenshot({ path: path.join(shots, file) });
+  await page.locator('.pane').nth(i).locator('button', { hasText: '戻す' }).click();
+};
 
 (async () => {
   tm('new-session', '-d', '-s', 'sample-issue-245', '-c', proj, `${bin}/claude`);
@@ -162,10 +169,29 @@ const remoteName = `toban-e2e-${process.pid}`;
     await add(page, { place: 'root@127.0.0.1', mode: 'repo', repo: `someone/${remoteName}`, agent: 'custom', command: 'pwd; git status -sb; sleep 30' });
     await until('接続先で worktree', async () => new RegExp(`/root/apps/${remoteName}-worktrees/toban-[0-9a-f]{8}## HEAD \\(no branch\\)`).test((await text(page, 5)).replace(/\n/g, '')));
     await page.screenshot({ path: path.join(shots, '5-new-modes.png') });
+
+    // IssueDeck のセッション: 端末に選択肢が無くても、会話ログで計画の答え待ちを知り、IssueDeck へ案内する
+    const issueDir = path.join(tmp, 'issue-wt'); fs.mkdirSync(issueDir);
+    git('init', '-q', issueDir); git('-C', issueDir, 'remote', 'add', 'origin', 'https://github.com/someone/sample.git');
+    fs.mkdirSync(issueLog, { recursive: true });
+    const log = path.join(issueLog, 's.jsonl');
+    fs.writeFileSync(log, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'q1', name: 'ExitPlanMode', input: { plan: '# Issue 246 の計画' } }] } }) + '\n');
+    tm('new-session', '-d', '-s', 'sample-issue-246', '-c', issueDir, 'echo Running PreToolUse hook; sleep 600');
+    await page.locator('#hosts button', { hasText: '更新' }).click();
+    await page.locator('#hosts .list button', { hasText: 'sample-issue-246' }).click();
+    const ip = page.locator('.pane').nth(6);
+    await until('IssueDeck のペイン名', async () => (await ip.locator('.title').innerText()) === '#246 sample');
+    await until('会話ログで確認待ちになる', async () => (await status(page, 6)) === 'waiting', 20000);
+    assert.match(await ip.locator('.card-body').innerText(), /Issue 246 の計画/);
+    assert.equal(await ip.locator('.card button', { hasText: 'IssueDeck で答える' }).getAttribute('title'), 'https://issuedeck.gucchii.com/issues/someone/sample/246');
+    await toggleMaxShot(page, 6, '6-issuedeck-card.png');
+    fs.appendFileSync(log, JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'ok' }] } }) + '\n');
+    await until('IssueDeck で答えると確認待ちが解ける', async () => (await status(page, 6)) !== 'waiting' && (await ip.locator('.card').count()) === 0, 20000);
   } catch (e) { await page.screenshot({ path: path.join(shots, 'fail.png') }).catch(() => {}); console.error(e); process.exitCode = 1; }
   finally {
     await app.close().catch(() => {}); sshd.kill();
-    for (const s of tm('ls', '-F', '#{session_name}').trim().split('\n')) if (/^(sample-issue-245|toban-custom-)/.test(s)) tm('kill-session', '-t', `=${s}`);
+    for (const s of tm('ls', '-F', '#{session_name}').trim().split('\n')) if (/^(sample-issue-24[56]|toban-custom-)/.test(s)) tm('kill-session', '-t', `=${s}`);
+    fs.rmSync(issueLog, { recursive: true, force: true });
     for (const d of [`/root/agent-work/${remoteName}`, ...['', '-origin.git', '-worktrees'].map((x) => `/root/apps/${remoteName}${x}`)]) fs.rmSync(d, { recursive: true, force: true });
     fs.rmSync(tmp, { recursive: true, force: true });
   }

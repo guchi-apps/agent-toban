@@ -35,7 +35,16 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -SshHost user@100.64.0.1 -S
 
 - 押せる選択肢は画面から拾う（番号付きの並びと `(y/n)`）。ボタンを押すと、その番号のキーを端末へ送る。`Esc` は取り消し・計画を続ける
 - Claude Code は会話ログ（`~/.claude/projects/*/<セッションID>.jsonl` の末尾）から、何を待っているかも出す。計画（ExitPlanMode）は本文、質問（AskUserQuestion）は選択肢と説明、ツールの許可はコマンドやファイル名。SSH 接続先のものも ssh で読む
-- 複数選ぶ質問は端末で答える。「端末で答える」でカードを閉じられる（次に確認を待つまで出ない）
+- 複数選ぶ質問は端末で答える。「隠す」でカードを隠せる（次に確認を待つまで出ない）
+
+### IssueDeck が起こしたセッション
+
+SSH 接続先の一覧で、tmux 名が `<repo>-issue-<番号>` のセッションは IssueDeck のものとして扱う（owner は作業フォルダの `origin` から取る）。開くとペイン名が `#<番号> <repo>` になる。
+
+- IssueDeck のセッションの計画・質問は、フックが IssueDeck の返事を待つあいだ端末に選択肢を出さない。そこで作業フォルダの会話ログを10秒ごとに読み、答え待ちなら「確認待ち」にしてカードに中身を出す
+- 答えるのは IssueDeck の画面（「IssueDeck で答える」で `<IssueDeck>/issues/<owner>/<repo>/<番号>` を開く）。IssueDeck の回答の受け口はログインした本人だけが使えるもので、Toban から代わりに送ることはしない
+- IssueDeck で「端末で答える」を選ぶと端末に選択肢が出て、いつものボタンで答えられる
+- IssueDeck の場所は設定ファイルの `issueDeckUrl`（既定 `https://issuedeck.gucchii.com`）
 
 ## キー操作
 
