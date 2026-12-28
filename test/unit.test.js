@@ -116,7 +116,7 @@ test('接続先の一覧と会話ログのスクリプトは sh として動く'
     const wt = path.join(h, 'w', 'aide-worktrees', 'issue-3');
     fs.mkdirSync(wt, { recursive: true });
     execFileSync('git', ['init', '-q', wt]); execFileSync('git', ['-C', wt, 'remote', 'add', 'origin', 'https://github.com/g/aide.git']);
-    const tmux = `tmux() { case "$2" in list-sessions) printf 'aide-issue-3|10|${wt}\\n';; capture-pane) echo screen;; esac; }`;
+    const tmux = `tmux() { case "$2" in list-sessions) printf '%s\\n' ${JSON.stringify(`aide-issue-3|10|${wt}`)};; capture-pane) echo screen;; esac; }`;
     const out = execFileSync('sh', ['-c', `${tmux}\n${LIST_SCRIPT}`], { env: { PATH: process.env.PATH, HOME: h } }).toString();
     assert.deepEqual(parseSessions(out)[0].issue, { repo: 'g/aide', number: 3 });
     // 作業フォルダから会話ログの置き場を引く（英数字以外は "-"）
