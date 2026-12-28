@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
-const { buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT } = require('../src/spec');
+const { parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT } = require('../src/spec');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
 const { classify, choices, confirmText } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
@@ -140,4 +140,17 @@ test('接続先の一覧と会話ログのスクリプトは sh として動く'
     assert.equal(execFileSync('sh', ['-c', transcriptScript({ dir: wt })], { env: { PATH: process.env.PATH, HOME: h } }).toString(), 'LOG\n');
     assert.equal(execFileSync('sh', ['-c', transcriptScript({ dir: path.join(h, 'none') })], { env: { PATH: process.env.PATH, HOME: h } }).toString(), '');
   } finally { fs.rmSync(h, { recursive: true, force: true }); }
+});
+
+test('リポジトリの一覧の解析は、想定外の行を捨てる', () => {
+  assert.deepEqual(parseRepos('a/b\ttrue\t2026-01-01T00:00:00Z\r\nwarning: x\n../c\tfalse\t\nd/e\tfalse\t\n@@END\n'), [
+    { name: 'a/b', private: true, pushedAt: '2026-01-01T00:00:00Z' }, { name: 'd/e', private: false, pushedAt: '' }]);
+  assert.deepEqual(parseRepos(''), []);
+});
+test('接続先の一覧取得: gh に引数がそのまま渡り、成功したときだけ終わりの印が出る', () => {
+  const run = (gh) => execFileSync('sh', ['-c', `${gh}\n${REPO_LIST_SCRIPT}`], { env: { HOME: '/nonexistent', PATH: process.env.PATH } }).toString();
+  const out = run(`gh() { printf '%s\\n' "$@"; }`).split('\n');
+  assert.deepEqual(out.slice(0, 3), ['api', '--paginate', 'user/repos?per_page=100&sort=pushed']);
+  assert.ok(out.includes('@@END'));
+  assert.throws(() => run('gh() { return 4; }'), (e) => e.status === 4);
 });

@@ -22,6 +22,10 @@ while true; do printf '❯ '; IFS= read -r l || exit; case "$l" in
  *exit*) exit 0;; *) echo "GOT:$l";; esac; done
 `, { mode: 0o755 });
 fs.writeFileSync(path.join(tmp, '.bash_profile'), `export PATH="${bin}:$PATH"\n`);
+// 偽の gh: このPCと接続先のリポジトリ一覧
+fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh
+printf 'someone/other-repo\\tfalse\\t2026-01-02T00:00:00Z\\nsomeone/my-repo\\ttrue\\t2026-01-01T00:00:00Z\\n'
+`, { mode: 0o755 });
 // 専用の sshd と、それを使うための ssh ラッパー
 const port = 22022;
 execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', path.join(tmp, 'k')]);
@@ -30,7 +34,8 @@ fs.copyFileSync(path.join(tmp, 'k.pub'), path.join(tmp, 'ak'));
 if (process.getuid() === 0) fs.mkdirSync('/run/sshd', { recursive: true });
 const target = `${os.userInfo().username}@127.0.0.1`;
 const sshd = spawn('/usr/sbin/sshd', ['-D', '-f', '/dev/null', '-p', port, '-h', path.join(tmp, 'hk'), '-o', `AuthorizedKeysFile=${tmp}/ak`, '-o', 'StrictModes=no', '-o', 'ListenAddress=127.0.0.1', '-o', 'PidFile=none'], { stdio: 'ignore' });
-fs.writeFileSync(path.join(bin, 'ssh'), `#!/bin/sh\nexec /usr/bin/ssh -p ${port} -i ${tmp}/k -o UserKnownHostsFile=${tmp}/kh "$@"\n`, { mode: 0o755 });
+// 接続先の sh にも偽の gh を先に見せる。本物の gh だと、実在のリポジトリ名が画面や画像に出る
+fs.writeFileSync(path.join(bin, 'ssh'), `#!/bin/sh\nn=$#\nfor a in "$@"; do [ "$a" = "sh -s" ] && a='PATH=${bin}:$PATH sh -s'; set -- "$@" "$a"; done\nshift $n\nexec /usr/bin/ssh -p ${port} -i ${tmp}/k -o UserKnownHostsFile=${tmp}/kh "$@"\n`, { mode: 0o755 });
 
 const data = path.join(tmp, 'data');
 // 旧名の設定が引き継がれることも確かめる
@@ -158,7 +163,22 @@ const cardShot = async (page, i, file) => {
 
     // リポジトリで作業: 本体はそのままに、worktree を作ってそこで動く
     makeRepo(path.join(tmp, 'agent-work', 'repos', 'my-repo'));
-    await add(page, { mode: 'repo', repo: 'someone/my-repo', shot: '4-dialog-repo.png' });
+    await page.click('#new');
+    await page.locator('input[value=claude] + span').click();
+    await page.selectOption('#f-place', 'local');
+    await page.locator('input[value=repo] + span').click();
+    const options = page.locator('#repo-list [role=option]');
+    await until('リポジトリの一覧が出る', async () => (await options.count()) === 2);
+    await page.fill('#f-repo', 'my');
+    await until('打つと絞り込む', async () => (await options.count()) === 1);
+    await page.fill('#f-repo', '');
+    await page.keyboard.press('ArrowDown');
+    assert.match(await page.locator('#repo-list [aria-selected=true]').innerText(), /someone\/my-repo[\s\S]*非公開/);
+    await options.filter({ hasText: 'other-repo' }).click();
+    await options.filter({ hasText: 'my-repo' }).click();
+    assert.match(await page.locator('#f-where').innerText(), /my-repo-worktrees/);
+    await page.screenshot({ path: path.join(shots, '4-dialog-repo.png') });
+    await page.click('#dlg-new button[type=submit]');
     await until('worktree で起動', async () => /ARGS:--session-id/.test(await text(page, 3)));
     const wts = fs.readdirSync(path.join(tmp, 'agent-work', 'repos', 'my-repo-worktrees'));
     assert.equal(wts.length, 1); assert.match(wts[0], /^toban-[0-9a-f]{8}$/);
@@ -169,6 +189,11 @@ const cardShot = async (page, i, file) => {
     await add(page, { place: target, mode: 'new', name: remoteName, agent: 'custom', command: 'pwd; sleep 30' });
     await until('接続先で新規フォルダ', async () => (await text(page, 4)).includes(`${rhome}/agent-work/${remoteName}`));
     makeRepo(`${rhome}/apps/${remoteName}`);
+    await page.click('#new');
+    await page.selectOption('#f-place', target);
+    await page.locator('input[value=repo] + span').click();
+    await until('接続先の一覧は偽の gh のもの', async () => (await page.locator('#repo-list [role=option]', { hasText: 'other-repo' }).count()) === 1);
+    await page.keyboard.press('Escape');
     await add(page, { place: target, mode: 'repo', repo: `someone/${remoteName}`, agent: 'custom', command: 'pwd; git status -sb; sleep 30' });
     await until('接続先で worktree', async () => new RegExp(`${rhome}/apps/${remoteName}-worktrees/toban-[0-9a-f]{8}## HEAD \\(no branch\\)`).test((await text(page, 5)).replace(/\n/g, '')));
     await page.screenshot({ path: path.join(shots, '5-new-modes.png') });

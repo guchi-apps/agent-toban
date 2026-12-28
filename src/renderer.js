@@ -349,10 +349,8 @@ function plan(id) {
     return { dir: j(root, name), prep: 'mkdir', label: name };
   }
   if (mode === 'repo') {
-    const raw = $('#f-repo').value;
-    if (!raw.trim()) return { error: 'リポジトリを「owner/repo」の形で入力してください。' };
-    const repo = repoOf(raw);
-    if (!repo) return { error: '「owner/repo」か GitHub の URL で入力してください。' };
+    const repo = chosenRepo();
+    if (!repo) return { error: $('#f-repo').value.trim() ? '一覧から選ぶか、「owner/repo」か GitHub の URL を入力してください。' : 'リポジトリを選ぶか、「owner/repo」の形で入力してください。' };
     const name = repo.split('/')[1];
     // SSH 接続先は IssueDeck と同じ ~/apps/<repo> を本体にし、作業は必ず別の worktree で行う
     const base = ssh ? `~/apps/${name}` : j(root, 'repos', name);
@@ -361,6 +359,104 @@ function plan(id) {
   const dir = $('#f-dir').value.trim().replace(/^"(.*)"$/, '$1');
   return { dir, label: dir.split(/[\\/]/).filter((x) => x && x !== '~').pop() };
 }
+
+/* ---------- リポジトリの選択肢 ---------- */
+const repoLists = new Map(); // 動かす場所 -> { repos, reason, error, loading }。アプリを開いている間だけ持つ
+let picked = null; // クリックか ↑↓ で選んだもの。打ち直すと消える
+async function loadRepos(place, again) {
+  const cur = repoLists.get(place);
+  if (cur?.loading || (cur && !again)) return;
+  repoLists.set(place, { repos: cur?.repos, loading: true });
+  let res;
+  try { res = await bridge.listRepos(place === 'local' ? null : place); } catch (e) { res = { reason: 'other', error: cleanErr(e) }; }
+  repoLists.set(place, res);
+  if ($('#dlg-new').open && $('#f-place').value === place) syncNew();
+}
+const needle = () => { const q = $('#f-repo').value.trim(); return (repoOf(q) || q).toLowerCase(); };
+// 一覧に出す行。最近使ったものを先頭に、残りは更新が新しい順（取得した順）
+function repoRows() {
+  const list = repoLists.get($('#f-place').value)?.repos || [], n = needle();
+  const hit = (name) => name.toLowerCase().includes(n);
+  const known = new Map(list.map((r) => [r.name, r]));
+  const recent = state.recentRepos.filter(hit).slice(0, n ? undefined : 5);
+  const rows = [...recent.map((name) => ({ name, ...known.get(name), group: '最近使った' })),
+    ...list.filter((r) => hit(r.name) && !recent.includes(r.name)).map((r) => ({ ...r, group: 'すべて（更新が新しい順）' }))];
+  // 打った owner/repo が一覧に無いときは、そのまま使う行を足す（他人の公開リポジトリなど）
+  const typed = repoOf($('#f-repo').value);
+  if (typed && !rows.some((r) => r.name.toLowerCase() === typed.toLowerCase())) {
+    const row = { name: typed, group: '入力したまま使う', typed: true };
+    if (/^https:/.test($('#f-repo').value.trim())) rows.unshift(row); else rows.push(row);
+  }
+  return rows;
+}
+// 追加されるリポジトリ。一覧で印の付いている行と必ず一致させる
+function chosenRepo(rows = repoRows()) {
+  if (picked && rows.some((r) => r.name === picked)) return picked;
+  const n = needle();
+  // 打ちかけの「owner/re」より、一覧の候補を先にする（足した行を使うには、その行を選ぶ）
+  return (rows.find((r) => !r.typed && r.name.toLowerCase() === n) || rows[0])?.name || null;
+}
+const age = (iso) => {
+  const h = (Date.now() - Date.parse(iso)) / 3600000;
+  if (Number.isNaN(h)) return '';
+  if (h < 24) return h < 1 ? '1時間以内' : `${Math.floor(h)}時間前`;
+  const d = Math.floor(h / 24);
+  return d < 7 ? `${d}日前` : d < 30 ? `${Math.floor(d / 7)}週間前` : d < 365 ? `${Math.floor(d / 30)}か月前` : `${Math.floor(d / 365)}年前`;
+};
+function repoName(name) {
+  const cut = name.indexOf('/') + 1, n = needle(), at = n ? name.toLowerCase().indexOf(n) : -1;
+  // 持ち主の部分は薄く、打った文字は色を付ける
+  const part = (from, to) => {
+    const a = Math.max(from, at), b = Math.min(to, at + n.length);
+    return at < 0 || a >= b ? [name.slice(from, to)] : [name.slice(from, a), el('b', { textContent: name.slice(a, b) }), name.slice(b, to)];
+  };
+  return el('span', { className: 'name', title: name }, el('i', {}, ...part(0, cut)), ...part(cut, name.length));
+}
+function repoMessage(r) {
+  const place = $('#f-place').value === 'local' ? 'このPC' : hostName($('#f-place').value);
+  if (r.loading) return [`${place} からリポジトリの一覧を読んでいます…`];
+  if (r.reason) {
+    const why = r.reason === 'nogh' ? `${place} に GitHub CLI（gh）を入れてログインすると、ここから選べます。`
+      : r.reason === 'auth' ? `${place} で GitHub CLI（gh）にログインすると、ここから選べます。`
+      : '時間をおいて「読み直す」を押してください。';
+    return [`一覧を取れませんでした。${why}「owner/repo」か URL を入力しても追加できます。`, r.error ? el('small', { textContent: r.error }) : ''];
+  }
+  if (!repoRows().length) return ['当てはまるリポジトリがありません。「owner/repo」か URL を入力してください。'];
+  return null;
+}
+function drawRepos() {
+  const r = repoLists.get($('#f-place').value) || {};
+  const rows = repoRows(), sel = chosenRepo(rows), items = [];
+  let group, current;
+  for (const [i, row] of rows.entries()) {
+    if (row.group !== group) items.push(el('li', { className: 'grp', role: 'presentation', textContent: group = row.group }));
+    const li = el('li', { id: `repo-${i}`, role: 'option' }, repoName(row.name),
+      row.private ? el('span', { className: 'tag', textContent: '非公開' }) : '',
+      row.pushedAt ? el('span', { className: 'age', textContent: age(row.pushedAt) }) : '');
+    li.setAttribute('aria-selected', row.name === sel);
+    li.onmousedown = (e) => e.preventDefault(); // 入力欄から焦点を移さない
+    li.onclick = () => { picked = row.name; $('#new-error').textContent = ''; syncNew(); };
+    if (row.name === sel) current = li;
+    items.push(li);
+  }
+  const msg = repoMessage(r);
+  if (msg) items.push(el('li', { className: 'msg', role: 'presentation' }, ...msg));
+  const box = $('#repo-list'), top = box.scrollTop;
+  box.replaceChildren(...items);
+  box.scrollTop = top;
+  $('#f-repo').setAttribute('aria-activedescendant', current?.id || '');
+  $('#f-repo-reload').disabled = !!r.loading;
+}
+$('#f-repo').onkeydown = (e) => {
+  if (e.isComposing || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+  e.preventDefault();
+  const rows = repoRows(); if (!rows.length) return;
+  const i = rows.findIndex((r) => r.name === chosenRepo(rows));
+  picked = rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))].name;
+  syncNew();
+  $('#repo-list [aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
+};
+$('#f-repo-reload').onclick = () => { loadRepos($('#f-place').value, true); syncNew(); };
 
 function syncNew() {
   const place = $('#f-place').value, ssh = place !== 'local', mode = modeVal();
@@ -371,7 +467,7 @@ function syncNew() {
   $('#f-pick').hidden = ssh;
   $('#f-dir').placeholder = ssh ? '~/apps/project' : home;
   $('#recent').replaceChildren(...state.recent.filter((r) => r.place === place).map((r) => el('option', { value: r.dir })));
-  $('#recent-repos').replaceChildren(...state.recentRepos.map((r) => el('option', { value: r })));
+  if (mode === 'repo') { loadRepos(place); drawRepos(); }
   const w = $('#f-where'), p = plan('00000000');
   const code = (t) => el('b', { textContent: t });
   if (p.error) w.replaceChildren();
@@ -386,12 +482,14 @@ function openNew() {
   if (last.place && [...$('#f-place').options].some((o) => o.value === last.place)) $('#f-place').value = last.place;
   for (const [name, v] of [['agent', last.agent], ['mode', last.mode]]) { const r = v && $(`input[name=${name}][value=${v}]`); if (r) r.checked = true; }
   $('#f-name').value = ''; $('#f-repo').value = ''; $('#new-error').textContent = '';
+  picked = null; $('#repo-list').scrollTop = 0;
+  for (const [k, v] of repoLists) if (v.reason) repoLists.delete(k); // 前回取れなかった場所は、開き直したら読み直す
   $('#f-dir').value = state.recent.find((r) => r.place === $('#f-place').value)?.dir || '';
   syncNew(); $('#dlg-new').showModal();
 }
-$('#f-place').onchange = () => { $('#f-dir').value = state.recent.find((r) => r.place === $('#f-place').value)?.dir || ''; syncNew(); };
+$('#f-place').onchange = () => { picked = null; $('#f-dir').value = state.recent.find((r) => r.place === $('#f-place').value)?.dir || ''; syncNew(); };
 $('#f-agent').onchange = $('#f-mode').onchange = syncNew;
-for (const f of ['#f-name', '#f-repo', '#f-dir']) $(f).oninput = () => { $('#new-error').textContent = ''; syncNew(); };
+for (const f of ['#f-name', '#f-repo', '#f-dir']) $(f).oninput = () => { if (f === '#f-repo') { picked = null; $('#repo-list').scrollTop = 0; } $('#new-error').textContent = ''; syncNew(); };
 $('#f-pick').onclick = async () => { const d = await bridge.pickDir($('#f-dir').value); if (d) { $('#f-dir').value = d; syncNew(); } };
 $('#dlg-new form').onsubmit = (e) => {
   e.preventDefault();

@@ -116,6 +116,27 @@ function buildLaunch(p, { platform = process.platform, resume = false } = {}) {
   return cmd ? { file: 'bash', args: ['-lc', cmd] } : { file: 'bash', args: ['-l'] };
 }
 
+// 自分が使える GitHub リポジトリの一覧を、GitHub CLI のログインで取る（このPCは引数で、接続先は sh で同じことをする）
+const REPO_ENDPOINT = 'user/repos?per_page=100&sort=pushed';
+const REPO_JQ = '.[] | select(.archived | not) | [.full_name, .private, .pushed_at] | @tsv';
+const REPO_LIST_ARGS = ['api', '--paginate', REPO_ENDPOINT, '--jq', REPO_JQ];
+const REPO_LIST_SCRIPT = `PATH=$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin
+command -v gh >/dev/null 2>&1 || { echo '@@NOGH'; exit 0; }
+gh ${REPO_LIST_ARGS.map(sq).join(' ')} </dev/null || exit
+echo '@@END'
+`;
+
+// 1行 = "owner/repo<TAB>非公開か<TAB>最後に push した日時"。想定外の行は捨てる
+function parseRepos(out) {
+  const list = [];
+  for (const line of String(out || '').split(/\r?\n/)) {
+    const [name, priv, pushedAt] = line.split('\t');
+    if (priv === undefined || repoOf(name) !== name) continue;
+    list.push({ name, private: priv === 'true', pushedAt: pushedAt || '' });
+  }
+  return list;
+}
+
 // 接続先の tmux セッション一覧と、それぞれの画面末尾を1回の ssh で取る。標準入力で sh に渡す
 const LIST_SCRIPT = `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin
 command -v tmux >/dev/null 2>&1 || { echo '@@NOTMUX'; exit 0; }
@@ -208,4 +229,4 @@ function transcriptScript({ sessionId, dir } = {}) {
 }
 const TRANSCRIPT_BYTES = 512 * 1024;
 
-module.exports = { issueOf, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+module.exports = { parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

@@ -37,7 +37,12 @@
     plan: { kind: 'plan', tool: 'ExitPlanMode', plan: '# 記事一覧のページ送り\n\n1. 一覧の取得を20件ずつに分ける\n2. 「もっと見る」ボタンを付ける\n3. 既存のテストに件数の確認を足す\n\n懸念: 下書きの記事を数えないようにする' },
   };
   const tail = { ask: ['Do you want to proceed?', '❯ 1. Yes'], run: ['✻ Pondering… (12s · ↓ 1k tokens)'], none: ['> '] };
+  const ago = (days) => new Date(Date.now() - days * 86400000).toISOString();
+  const repos = [['example/booking', true, 0.1], ['example/tools', true, 1], ['example-team/shop', false, 3], ['example/blog', false, 6], ['example/docs', false, 9], ['example/dotfiles', false, 40]]
+    .map(([name, priv, days]) => ({ name, private: priv, pushedAt: ago(days) }));
   window.bridge = {
+    // Mac mini は「一覧を取れないとき」の見本
+    listRepos: async (h) => (h === 'me@macmini' ? { reason: 'auth', error: 'To get started with GitHub CLI, please run:  gh auth login' } : { repos }),
     load: async () => ({
       home: 'C:\\Users\\me', workRoot: 'C:\\Users\\me\\agent-work', sep: '\\', version: '1.2.3', update: { state: empty ? 'latest' : 'ready', version: '1.3.0' },
       data: { hosts: [{ name: 'サブPC', target: 'me@subpc' }, { name: 'Mac mini', target: 'me@macmini' }], panes: empty ? [] : panes, columns: 0, fontSize: 13, recent: [{ place: 'local', dir: 'D:\\work\\kakeibo' }], recentRepos: ['example/blog'], issueDeckUrl: 'https://issuedeck.example.com' },
