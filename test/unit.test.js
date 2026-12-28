@@ -1,7 +1,8 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
-const { buildLaunch, sshError, parseSessions } = require('../src/spec');
+const { buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf } = require('../src/spec');
+const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
 const { classify } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
 
@@ -35,4 +36,40 @@ test('状態の判定', () => {
 });
 test('SSHのエラーは原因の行も残す', () => {
   assert.equal(sshError("Warning: Permanently added 'h'\r\nconfig line 27: no argument after keyword \"ip\"\r\nconfig: terminating, 1 bad configuration options\r\n"), 'config line 27: no argument after keyword "ip"\nconfig: terminating, 1 bad configuration options');
+});
+
+test('リポジトリの指定は owner/repo か GitHub の URL', () => {
+  assert.equal(repoOf('guchi-apps/agent-toban'), 'guchi-apps/agent-toban');
+  assert.equal(repoOf(' https://github.com/a/b.git '), 'a/b');
+  for (const bad of ['a', 'a/b/c', '../x', 'a/..', 'a/b;ls', 'git@github.com:a/b']) assert.equal(repoOf(bad), null, bad);
+});
+test('このPCの準備: 新規はフォルダを作り、リポジトリは本体を取得して worktree を作る', () => {
+  assert.deepEqual(localPrep({ prep: 'mkdir', dir: '/w/x' }, path.posix), [{ mkdir: '/w/x' }]);
+  const steps = localPrep({ prep: 'worktree', repo: 'a/b', dir: '/w/repos/b-worktrees/toban-1' }, path.posix);
+  assert.deepEqual(steps.map((s) => s.git), [
+    ['clone', 'https://github.com/a/b.git', '/w/repos/b'], ['-C', '/w/repos/b', 'fetch', '-q', 'origin'],
+    ['-C', '/w/repos/b', 'remote', 'set-head', 'origin', '-a'], ['-C', '/w/repos/b', 'worktree', 'add', '-q', '--detach', '/w/repos/b-worktrees/toban-1', 'origin/HEAD']]);
+  assert.equal(steps[0].unlessExists, '.git');
+  assert.deepEqual(localPrep({ prep: 'worktree', repo: 'a/b', dir: 'C:\\w\\repos\\b-worktrees\\toban-1' }, path.win32)[1].git.slice(0, 2), ['-C', 'C:\\w\\repos\\b']);
+  assert.throws(() => localPrep({ prep: 'worktree', repo: 'a/b', dir: '/w/elsewhere/toban-1' }, path.posix));
+  assert.throws(() => localPrep({ prep: 'worktree', repo: 'bad', dir: '/w/b-worktrees/t' }, path.posix));
+  assert.deepEqual(localPrep({ dir: '/w' }), []);
+});
+test('SSH先の準備: tmux の前に sh で実行され、作業用コピーが既にあれば何もしない', () => {
+  const run = (p, extra = '', home = '/nonexistent-home') => {
+    const cmd = buildLaunch({ agent: 'shell', place: 'ssh', host: 'u@h', tmux: 't', ...p }, { platform: 'win32' }).args.at(-1);
+    return execFileSync('sh', ['-c', `cd /tmp; git() { echo "git $*"; }; tmux() { echo "tmux $*"; }; ${extra}\n${cmd}`], { env: { HOME: home, PATH: process.env.PATH } }).toString();
+  };
+  const out = run({ prep: 'worktree', repo: 'a/b', dir: '~/apps/b-worktrees/toban-1' });
+  assert.equal(out, ['リポジトリを準備しています…', 'git clone https://github.com/a/b.git /nonexistent-home/apps/b',
+    'git -C /nonexistent-home/apps/b fetch -q origin', 'git -C /nonexistent-home/apps/b worktree add -q --detach /nonexistent-home/apps/b-worktrees/toban-1 origin/HEAD',
+    'tmux -u new-session -A -s t -c /nonexistent-home/apps/b-worktrees/toban-1', ''].join('\n'));
+  // 既にある（再接続・再開）なら準備は飛ばす
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-')); fs.mkdirSync(path.join(h, 'apps/b-worktrees/toban-1'), { recursive: true });
+  try { assert.match(run({ prep: 'worktree', repo: 'a/b', dir: '~/apps/b-worktrees/toban-1' }, '', h), /^tmux -u new-session[^\n]*\n$/); }
+  finally { fs.rmSync(h, { recursive: true, force: true }); }
+  // git が失敗したら tmux は起こさない
+  assert.throws(() => run({ prep: 'worktree', repo: 'a/b', dir: '~/apps/b-worktrees/toban-1' }, 'git() { return 1; };'));
+  assert.equal(remotePrep({ prep: 'mkdir', dir: "~/agent-work/it's" }), `mkdir -p $HOME/'agent-work/it'\\''s'`);
+  assert.equal(remotePrep({ dir: '~' }), '');
 });

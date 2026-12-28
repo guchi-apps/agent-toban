@@ -40,6 +40,55 @@ function sshArgs(host) {
     '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', host];
 }
 
+// "owner/repo" か GitHub の URL を "owner/repo" にそろえる。使えない形なら null
+function repoOf(s) {
+  const m = String(s || '').trim().replace(/\.git$/, '').match(/^(?:https:\/\/github\.com\/)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/?$/);
+  if (!m || /^\./.test(m[1]) || /^\./.test(m[2])) return null;
+  return `${m[1]}/${m[2]}`;
+}
+const cloneUrl = (repo) => `https://github.com/${repo}.git`;
+
+// 作業フォルダの準備（初回だけ効く。フォルダがあれば何もしない）
+// worktree の元になる本体は「<worktree の親>-worktrees」の "-worktrees" を除いた場所に置く
+//   例: ~/apps/foo-worktrees/toban-1a2b3c4d の本体は ~/apps/foo（IssueDeck と同じ並び）
+function worktreeSteps(p, base) {
+  const repo = repoOf(p.repo);
+  if (!repo) throw new Error(`リポジトリの形式が正しくありません: ${p.repo || '(未入力)'}（例: guchi-apps/agent-toban）`);
+  return [
+    { git: ['clone', cloneUrl(repo), base], unlessExists: '.git' },
+    { git: ['-C', base, 'fetch', '-q', 'origin'] },
+    { git: ['-C', base, 'remote', 'set-head', 'origin', '-a'], optional: true },
+    { git: ['-C', base, 'worktree', 'add', '-q', '--detach', p.dir, 'origin/HEAD'] },
+  ];
+}
+const worktreeBase = (dir, dirname) => {
+  const parent = dirname(dir);
+  if (!/-worktrees$/.test(parent)) throw new Error(`作業用コピーの置き場が想定と違います: ${dir}`);
+  return parent.replace(/-worktrees$/, '');
+};
+
+// このPC用。main プロセスが順に実行する
+function localPrep(p, pathMod = require('node:path')) {
+  if (p.prep === 'mkdir') return [{ mkdir: p.dir }];
+  if (p.prep === 'worktree') return worktreeSteps(p, worktreeBase(p.dir, pathMod.dirname));
+  return [];
+}
+
+// SSH 接続先用。tmux を起こす前に同じ ssh の中で sh として実行する
+function remotePrep(p) {
+  if (!p.prep) return '';
+  const dir = remoteDir(p.dir);
+  if (p.prep === 'mkdir') return `mkdir -p ${dir}`;
+  if (p.prep !== 'worktree') throw new Error(`不明な準備です: ${p.prep}`);
+  const base = worktreeBase(p.dir, (d) => d.replace(/\/+[^/]*\/*$/, ''));
+  const steps = worktreeSteps(p, '@@BASE').map((s) => {
+    const cmd = 'git ' + s.git.map((a) => (a === '@@BASE' ? remoteDir(base) : a === p.dir ? dir : sq(a))).join(' ');
+    if (s.unlessExists) return `{ [ -e ${remoteDir(base)}/${s.unlessExists} ] || ${cmd}; }`;
+    return s.optional ? `{ ${cmd} >/dev/null 2>&1; true; }` : cmd;
+  });
+  return `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin; if [ ! -e ${dir} ]; then echo 'リポジトリを準備しています…'; ${steps.join(' && ')} || { echo 'リポジトリの準備に失敗しました。上のメッセージを確認してください。'; false; }; fi`;
+}
+
 function buildLaunch(p, { platform = process.platform, resume = false } = {}) {
   const win = platform === 'win32';
   if (p.place === 'ssh') {
@@ -53,6 +102,8 @@ function buildLaunch(p, { platform = process.platform, resume = false } = {}) {
       remote = `${TMUX} new-session -A -s ${sq(p.tmux)} -c ${remoteDir(p.dir)}`;
       // claude 等は ~/.local/bin にあり、対話ログインシェルでないと見つからないことがある
       if (cmd) remote += ' ' + sq(`exec $SHELL -lic ${sq(cmd)}`);
+      const prep = remotePrep(p);
+      if (prep) remote = `${prep} && ${remote}`;
     }
     return { file, args: ['-t', ...sshArgs(p.host), remote] };
   }
@@ -94,4 +145,4 @@ function sshError(stderr) {
   return (stderr || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^Warning: Permanently added/.test(l)).slice(-4).join('\n');
 }
 
-module.exports = { sshError, buildLaunch, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+module.exports = { sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

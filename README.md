@@ -14,6 +14,21 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -SshHost user@100.64.0.1 -S
 - 本体: `%LOCALAPPDATA%\Programs\AgentToban`
 - 設定: `%APPDATA%\Agent Toban\settings.json`（SSH 接続先の登録は設定ファイルが無い初回だけ）
 
+## エージェントを追加するとき
+
+「何をする」で作業フォルダの決め方を選ぶ。表示名は自動で付く（ペインの名前をダブルクリックすると変えられる）。前回の種類・場所・選び方は覚えておく。
+
+| 選び方 | このPC | SSH 接続先 |
+| --- | --- | --- |
+| 新しく作る | `%USERPROFILE%\agent-work\<名前>` | `~/agent-work/<名前>` |
+| リポジトリで作業 | 本体 `%USERPROFILE%\agent-work\repos\<repo>`、作業は `…\<repo>-worktrees\toban-<8文字>` | 本体 `~/apps/<repo>`、作業は `~/apps/<repo>-worktrees/toban-<8文字>` |
+| フォルダを指定 | 指定したフォルダ（空欄ならホーム） | 指定したフォルダ（空欄ならホーム） |
+
+- 「リポジトリで作業」は、本体が無ければ `https://github.com/<owner>/<repo>.git` から取得し、既定ブランチの最新から detached の worktree を作る。本体のチェックアウトは変えない。SSH 接続先の `~/apps/<repo>` は IssueDeck のレビュー・統合用に空けておく本体なので、エージェントは必ず worktree 側で動かす
+- 準備は初回だけ。フォルダが既にあれば（再開・再接続）何もしない
+- フォルダを分けても隔離にはならない。エージェントはコマンドでフォルダの外にも触れられる
+- ペインを閉じても作業フォルダと worktree は残る
+
 ## キー操作
 
 | キー | 動作 |

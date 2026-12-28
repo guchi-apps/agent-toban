@@ -56,11 +56,20 @@
     </fieldset>
     <label class="field" id="row-command" hidden>実行するコマンド<input id="f-command" placeholder="aider --model sonnet" spellcheck="false"></label>
     <label class="field">動かす場所<select id="f-place"></select></label>
-    <div class="field"><label for="f-dir">作業フォルダ</label>
+    <fieldset class="choices" id="f-mode">
+      <legend>何をする</legend>
+      <label><input type="radio" name="mode" value="new" checked><span>新しく作る</span></label>
+      <label><input type="radio" name="mode" value="repo"><span>リポジトリで作業</span></label>
+      <label><input type="radio" name="mode" value="dir"><span>フォルダを指定</span></label>
+    </fieldset>
+    <label class="field" id="row-name">名前<input id="f-name" placeholder="空欄なら日時" spellcheck="false"></label>
+    <label class="field" id="row-repo" hidden>リポジトリ<input id="f-repo" list="recent-repos" placeholder="guchi-apps/agent-toban" spellcheck="false"></label>
+    <datalist id="recent-repos"></datalist>
+    <div class="field" id="row-dir" hidden><label for="f-dir">作業フォルダ</label>
       <div class="with-btn"><input id="f-dir" list="recent" spellcheck="false"><button type="button" id="f-pick">選ぶ</button></div>
       <datalist id="recent"></datalist>
     </div>
-    <label class="field">表示名<input id="f-title" placeholder="空欄ならフォルダ名"></label>
+    <p class="hint where" id="f-where"></p>
     <p class="error" id="new-error" role="alert"></p>
     <menu><button type="button" class="quiet" data-close>キャンセル</button><button class="primary" type="submit">追加</button></menu>
   </form>

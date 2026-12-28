@@ -104,6 +104,9 @@ legend { padding: 0; margin-bottom: 4px; color: var(--dim); }
 .with-btn { display: flex; gap: 6px; }
 .with-btn button { flex: none; color: var(--ink); }
 .hint { color: var(--dim); font-size: 12px; margin: 0; }
+.hint.where { margin: -6px 0 14px; overflow-wrap: anywhere; min-height: 1.4em; }
+.hint.where b { color: var(--ink); font-weight: 400; font-family: "Cascadia Mono", Consolas, monospace; }
+.hint.where .warn { color: var(--wait); }
 .error { color: var(--stop); margin: 8px 0 0; }
 .error:empty { display: none; }
 menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; margin: 18px 0 0; }

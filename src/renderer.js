@@ -10,8 +10,8 @@ const THEME = {
   brightBlack: '#6f868f', brightRed: '#f39a8b', brightGreen: '#a0dbb1', brightYellow: '#f5d385', brightBlue: '#9bc3ee', brightMagenta: '#dab7ea', brightCyan: '#8dd0e0', brightWhite: '#ffffff',
 };
 
-let state = { hosts: [], panes: [], columns: 0, fontSize: 13, recent: [] };
-let home = '';
+let state = { hosts: [], panes: [], columns: 0, fontSize: 13, recent: [], recentRepos: [], lastNew: {} };
+let home = '', workRoot = '', sep = '/';
 const views = new Map(); // pane.id -> 画面側の実体（端末・状態）
 const remote = new Map(); // host.target -> { sessions, error, loading }
 let focused = null, maxed = null;
@@ -278,32 +278,79 @@ function confirmBox(title, body, yes) {
   return new Promise((r) => { d.onclose = () => r(d.returnValue === 'yes'); });
 }
 const agentVal = () => $('input[name=agent]:checked').value;
+const modeVal = () => $('input[name=mode]:checked').value;
+const REPO_RE = /^(?:https:\/\/github\.com\/)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
+const repoOf = (s) => { const m = s.trim().match(REPO_RE); return m && !/^\./.test(m[1]) && !/^\./.test(m[2]) ? `${m[1]}/${m[2]}` : null; };
+const BAD_NAME = /[\\/:*?"<>|\x00-\x1f]|^[.-]|[. ]$/;
+const stamp = () => { const d = new Date(), z = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`; };
+
+// 入力から、作業フォルダと準備のしかたを決める。決められなければ error を返す
+function plan(id) {
+  const place = $('#f-place').value, ssh = place !== 'local', mode = modeVal();
+  const j = (...a) => (ssh ? a.join('/') : a.join(sep));
+  const root = ssh ? '~/agent-work' : workRoot;
+  if (mode === 'new') {
+    const name = $('#f-name').value.trim() || stamp();
+    if (BAD_NAME.test(name) || name.length > 60) return { error: '名前に使えない文字があります（\\ / : * ? " < > | と、先頭の . - は使えません）。' };
+    return { dir: j(root, name), prep: 'mkdir', label: name };
+  }
+  if (mode === 'repo') {
+    const raw = $('#f-repo').value;
+    if (!raw.trim()) return { error: 'リポジトリを「owner/repo」の形で入力してください。' };
+    const repo = repoOf(raw);
+    if (!repo) return { error: '「owner/repo」か GitHub の URL で入力してください。' };
+    const name = repo.split('/')[1];
+    // SSH 接続先は IssueDeck と同じ ~/apps/<repo> を本体にし、作業は必ず別の worktree で行う
+    const base = ssh ? `~/apps/${name}` : j(root, 'repos', name);
+    return { dir: j(`${base}-worktrees`, `toban-${id.slice(0, 8)}`), base, prep: 'worktree', repo, label: name };
+  }
+  const dir = $('#f-dir').value.trim().replace(/^"(.*)"$/, '$1');
+  return { dir, label: dir.split(/[\\/]/).filter((x) => x && x !== '~').pop() };
+}
+
 function syncNew() {
-  const ssh = $('#f-place').value !== 'local';
+  const place = $('#f-place').value, ssh = place !== 'local', mode = modeVal();
   $('#row-command').hidden = agentVal() !== 'custom';
+  $('#row-name').hidden = mode !== 'new';
+  $('#row-repo').hidden = mode !== 'repo';
+  $('#row-dir').hidden = mode !== 'dir';
   $('#f-pick').hidden = ssh;
   $('#f-dir').placeholder = ssh ? '~/apps/project' : home;
-  const key = ssh ? $('#f-place').value : 'local';
-  $('#recent').replaceChildren(...state.recent.filter((r) => r.place === key).map((r) => el('option', { value: r.dir })));
+  $('#recent').replaceChildren(...state.recent.filter((r) => r.place === place).map((r) => el('option', { value: r.dir })));
+  $('#recent-repos').replaceChildren(...state.recentRepos.map((r) => el('option', { value: r })));
+  const w = $('#f-where'), p = plan('00000000');
+  const code = (t) => el('b', { textContent: t });
+  if (p.error) w.replaceChildren();
+  else if (mode === 'new') w.replaceChildren('作るフォルダ: ', code(p.dir), el('br'), '同じ名前のフォルダがあれば、それをそのまま使います。');
+  else if (mode === 'repo') w.replaceChildren('本体: ', code(p.base), '（無ければ取得）', el('br'), '作業用コピー（worktree）を ', code(p.dir.replace(/toban-0+$/, 'toban-…')), ' に作ります。本体には触りません。');
+  else if (ssh && /^~\/apps\/[^/]+\/?$/.test(p.dir)) w.replaceChildren(el('span', { className: 'warn', textContent: 'ここは IssueDeck のレビュー・統合用の本体フォルダです。「リポジトリで作業」なら作業用コピーを作ります。' }));
+  else w.replaceChildren(p.dir ? '' : `空欄なら ${ssh ? 'ホームフォルダ' : home} で動かします。`);
 }
 function openNew() {
+  const last = state.lastNew || {};
   $('#f-place').replaceChildren(el('option', { value: 'local', textContent: 'このPC' }), ...state.hosts.map((h) => el('option', { value: h.target, textContent: `${h.name}（SSH）` })));
-  $('#f-title').value = ''; $('#new-error').textContent = '';
-  $('#f-dir').value = state.recent.find((r) => r.place === 'local')?.dir || '';
+  if (last.place && [...$('#f-place').options].some((o) => o.value === last.place)) $('#f-place').value = last.place;
+  for (const [name, v] of [['agent', last.agent], ['mode', last.mode]]) { const r = v && $(`input[name=${name}][value=${v}]`); if (r) r.checked = true; }
+  $('#f-name').value = ''; $('#f-repo').value = ''; $('#new-error').textContent = '';
+  $('#f-dir').value = state.recent.find((r) => r.place === $('#f-place').value)?.dir || '';
   syncNew(); $('#dlg-new').showModal();
 }
 $('#f-place').onchange = () => { $('#f-dir').value = state.recent.find((r) => r.place === $('#f-place').value)?.dir || ''; syncNew(); };
-$('#f-agent').onchange = syncNew;
-$('#f-pick').onclick = async () => { const d = await bridge.pickDir($('#f-dir').value); if (d) $('#f-dir').value = d; };
+$('#f-agent').onchange = $('#f-mode').onchange = syncNew;
+for (const f of ['#f-name', '#f-repo', '#f-dir']) $(f).oninput = () => { $('#new-error').textContent = ''; syncNew(); };
+$('#f-pick').onclick = async () => { const d = await bridge.pickDir($('#f-dir').value); if (d) { $('#f-dir').value = d; syncNew(); } };
 $('#dlg-new form').onsubmit = (e) => {
   e.preventDefault();
-  const agent = agentVal(), place = $('#f-place').value, dir = $('#f-dir').value.trim().replace(/^"(.*)"$/, '$1'), command = $('#f-command').value.trim();
+  const agent = agentVal(), place = $('#f-place').value, mode = modeVal(), command = $('#f-command').value.trim();
   if (agent === 'custom' && !command) { $('#new-error').textContent = '実行するコマンドを入力してください。'; return; }
-  const base = dir.split(/[\\/]/).filter((s) => s && s !== '~').pop();
-  const id = crypto.randomUUID();
-  const pane = { id, title: $('#f-title').value.trim() || (base ? `${base} · ${AGENTS[agent]}` : AGENTS[agent]), agent, command, dir, place: place === 'local' ? 'local' : 'ssh', sessionId: crypto.randomUUID() };
+  const id = crypto.randomUUID(), p = plan(id);
+  if (p.error) { $('#new-error').textContent = p.error; return; }
+  const pane = { id, title: p.label ? `${p.label} · ${AGENTS[agent]}` : AGENTS[agent], agent, command, dir: p.dir, place: place === 'local' ? 'local' : 'ssh', sessionId: crypto.randomUUID() };
+  if (p.prep) pane.prep = p.prep;
+  if (p.repo) { pane.repo = p.repo; state.recentRepos = [p.repo, ...state.recentRepos.filter((r) => r !== p.repo)].slice(0, 30); }
   if (pane.place === 'ssh') Object.assign(pane, { host: place, tmux: `toban-${agent}-${id.slice(0, 6)}` });
-  if (dir) state.recent = [{ place, dir }, ...state.recent.filter((r) => r.place !== place || r.dir !== dir)].slice(0, 30);
+  if (mode === 'dir' && p.dir) state.recent = [{ place, dir: p.dir }, ...state.recent.filter((r) => r.place !== place || r.dir !== p.dir)].slice(0, 30);
+  state.lastNew = { agent, place, mode };
   $('#dlg-new').close(); addPane(pane);
 };
 $('#dlg-host form').onsubmit = (e) => {
@@ -382,7 +429,7 @@ $('#font-up').onclick = () => font(1);
 
 /* ---------- 起動 ---------- */
 (async () => {
-  const r = await bridge.load(); home = r.home;
+  const r = await bridge.load(); ({ home, workRoot, sep } = r);
   if (r.data) state = { ...state, ...r.data };
   for (const p of state.panes) mount(p);
   layout();

@@ -41,14 +41,28 @@ const open = async () => {
 const text = (page, i) => page.locator('.pane').nth(i).locator('.xterm-rows').innerText();
 const until = async (what, f, ms = 12000) => { const t = Date.now(); for (;;) { if (await f().catch(() => false)) { console.log('ok', what); return; } if (Date.now() - t > ms) throw new Error('時間切れ: ' + what); await sleep(150); } };
 const status = (page, i) => page.locator('.pane').nth(i).getAttribute('data-s');
-const add = async (page, { agent = 'claude', place, dir, title, command }) => {
+const add = async (page, { agent = 'claude', place = 'local', mode = 'dir', dir, name, repo, command, shot }) => {
   await page.click('#new');
   await page.locator(`input[value=${agent}] + span`).click();
-  if (place) await page.selectOption('#f-place', place);
+  await page.selectOption('#f-place', place);
+  await page.locator(`input[value=${mode}] + span`).click();
   if (command) await page.fill('#f-command', command);
-  await page.fill('#f-dir', dir || ''); if (title) await page.fill('#f-title', title);
+  if (mode === 'dir') await page.fill('#f-dir', dir || '');
+  if (mode === 'new') await page.fill('#f-name', name || '');
+  if (mode === 'repo') await page.fill('#f-repo', repo);
+  if (shot) await page.screenshot({ path: path.join(shots, shot) });
   await page.click('#dlg-new button[type=submit]');
 };
+// 取得元（bare）と、それを origin に持つ本体を作る
+const git = (...a) => execFileSync('git', a, { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).toString();
+const makeRepo = (base) => {
+  const origin = base + '-origin.git', seed = base + '-seed';
+  git('init', '-q', '--bare', '-b', 'main', origin); git('init', '-q', '-b', 'main', seed);
+  fs.writeFileSync(path.join(seed, 'README.md'), 'hello\n'); git('-C', seed, 'add', '.'); git('-C', seed, 'commit', '-qm', 'init');
+  git('-C', seed, 'push', '-q', origin, 'main'); git('clone', '-q', origin, base);
+  fs.rmSync(seed, { recursive: true, force: true });
+};
+const remoteName = `toban-e2e-${process.pid}`;
 
 (async () => {
   tm('new-session', '-d', '-s', 'sample-issue-245', '-c', proj, `${bin}/claude`);
@@ -70,10 +84,10 @@ const add = async (page, { agent = 'claude', place, dir, title, command }) => {
     await remoteBtn.click();
     await until('既存セッションを開き、確認待ちになる', async () => (await status(page, 1)) === 'waiting');
 
-    await add(page, { place: 'root@127.0.0.1', dir: '~', agent: 'custom', command: `${bin}/claude --x 'a b'`, title: '遠隔の新規' });
+    await add(page, { place: 'root@127.0.0.1', dir: '~', agent: 'custom', command: `${bin}/claude --x 'a b'` });
     await until('接続先で新規起動', async () => /ARGS:--x a b/.test(await text(page, 2)));
 
-    await add(page, { dir: proj, title: '2つ目' });
+    await add(page, { dir: proj });
     await until('4ペイン目', async () => /ARGS/.test(await text(page, 3)));
     await page.click('#cast-toggle');
     await page.locator('#cast-targets label', { hasText: 'sample' }).locator('input').uncheck();
@@ -93,7 +107,7 @@ const add = async (page, { agent = 'claude', place, dir, title, command }) => {
     await until('接続先のペインを閉じる', async () => (await page.locator('.pane').count()) === 3);
     assert.match(tm('ls'), /sample-issue-245/); console.log('ok 閉じてもtmuxは残る');
 
-    await add(page, { agent: 'custom', command: 'no-such-cmd', title: '失敗' });
+    await add(page, { agent: 'custom', command: 'no-such-cmd' });
     await until('見つからないコマンドの案内', async () => /見つかりません/.test(await page.locator('.pane').nth(3).locator('.over').innerText()));
     await page.locator('.pane').nth(3).locator('button', { hasText: '閉じる' }).click();
 
@@ -109,10 +123,34 @@ const add = async (page, { agent = 'claude', place, dir, title, command }) => {
     await page.locator('.pane').nth(0).locator('button', { hasText: '閉じる' }).click();
     await page.click('#c-yes');
     await until('確認してから閉じる', async () => (await page.locator('.pane').count()) === 2);
+
+    // 新しく作る: 置き場の下にフォルダができて、そこで動く
+    await add(page, { mode: 'new', name: 'tool-a' });
+    await until('新しく作ったフォルダで起動', async () => /ARGS:--session-id/.test(await text(page, 2)));
+    assert.ok(fs.statSync(path.join(tmp, 'agent-work', 'tool-a')).isDirectory());
+    assert.match(await page.locator('.pane').nth(2).locator('.where').innerText(), /agent-work.tool-a$/); console.log('ok 新規フォルダ');
+
+    // リポジトリで作業: 本体はそのままに、worktree を作ってそこで動く
+    makeRepo(path.join(tmp, 'agent-work', 'repos', 'my-repo'));
+    await add(page, { mode: 'repo', repo: 'someone/my-repo', shot: '4-dialog-repo.png' });
+    await until('worktree で起動', async () => /ARGS:--session-id/.test(await text(page, 3)));
+    const wts = fs.readdirSync(path.join(tmp, 'agent-work', 'repos', 'my-repo-worktrees'));
+    assert.equal(wts.length, 1); assert.match(wts[0], /^toban-[0-9a-f]{8}$/);
+    assert.ok(fs.existsSync(path.join(tmp, 'agent-work', 'repos', 'my-repo-worktrees', wts[0], 'README.md')));
+    assert.match(git('-C', path.join(tmp, 'agent-work', 'repos', 'my-repo'), 'status', '-sb'), /^## main/); console.log('ok 本体は main のまま');
+
+    // SSH 接続先でも同じ: ~/agent-work/<名前> と ~/apps/<repo>-worktrees/toban-…
+    await add(page, { place: 'root@127.0.0.1', mode: 'new', name: remoteName, agent: 'custom', command: 'pwd; sleep 30' });
+    await until('接続先で新規フォルダ', async () => (await text(page, 4)).includes(`/root/agent-work/${remoteName}`));
+    makeRepo(`/root/apps/${remoteName}`);
+    await add(page, { place: 'root@127.0.0.1', mode: 'repo', repo: `someone/${remoteName}`, agent: 'custom', command: 'pwd; git status -sb; sleep 30' });
+    await until('接続先で worktree', async () => new RegExp(`/root/apps/${remoteName}-worktrees/toban-[0-9a-f]{8}## HEAD \\(no branch\\)`).test((await text(page, 5)).replace(/\n/g, '')));
+    await page.screenshot({ path: path.join(shots, '5-new-modes.png') });
   } catch (e) { await page.screenshot({ path: path.join(shots, 'fail.png') }).catch(() => {}); console.error(e); process.exitCode = 1; }
   finally {
     await app.close().catch(() => {}); sshd.kill();
     for (const s of tm('ls', '-F', '#{session_name}').trim().split('\n')) if (/^(sample-issue-245|toban-custom-)/.test(s)) tm('kill-session', '-t', `=${s}`);
+    for (const d of [`/root/agent-work/${remoteName}`, ...['', '-origin.git', '-worktrees'].map((x) => `/root/apps/${remoteName}${x}`)]) fs.rmSync(d, { recursive: true, force: true });
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 })();

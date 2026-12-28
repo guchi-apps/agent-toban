@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
-const { buildLaunch, sshError, sshArgs, parseSessions, LIST_SCRIPT } = require('./spec');
+const { buildLaunch, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT } = require('./spec');
 
 if (process.env.AGENT_TOBAN_DATA) app.setPath('userData', process.env.AGENT_TOBAN_DATA);
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -15,6 +15,8 @@ Menu.setApplicationMenu(null);
 const storeFile = () => path.join(app.getPath('userData'), 'settings.json');
 const legacyFile = () => path.join(app.getPath('appData'), 'Agent Deck', 'deck.json'); // 旧名のころの設定
 const ptys = new Map(); // id -> { proc, local }
+const preparing = new Map(); // 作業フォルダを準備中のペイン -> 準備中に閉じられたか
+const workRoot = () => path.join(os.homedir(), 'agent-work'); // 新しく作るフォルダ・リポジトリの置き場
 let win = null;
 
 function loadStore() {
@@ -76,13 +78,40 @@ app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(
 app.whenReady().then(createWindow);
 app.on('window-all-closed', () => app.quit());
 
-ipcMain.handle('store:load', () => ({ data: loadStore(), home: os.homedir(), windows: process.platform === 'win32' }));
+ipcMain.handle('store:load', () => ({ data: loadStore(), home: os.homedir(), windows: process.platform === 'win32', workRoot: workRoot(), sep: path.sep }));
 ipcMain.handle('store:save', (_e, data) => saveStore(data));
 
-ipcMain.handle('pty:start', (_e, id, pane, { cols, rows, resume }) => {
-  if (ptys.has(id)) throw new Error('このペインは既に起動しています。');
+const git = (args) => new Promise((resolve, reject) => {
+  execFile('git', args, { timeout: 10 * 60000, windowsHide: true, maxBuffer: 4 << 20 }, (err, _out, stderr) => {
+    if (!err) return resolve();
+    if (err.code === 'ENOENT') return reject(new Error('git が見つかりません。Git for Windows をインストールしてください。'));
+    reject(new Error(`git ${args[0] === '-C' ? args[2] : args[0]} に失敗しました:\n${sshError(stderr) || err.message}`));
+  });
+});
+
+// 作業フォルダの準備（初回だけ。フォルダがあれば何もしない）
+async function prepare(id, pane) {
+  if (!pane.prep || fs.existsSync(pane.dir)) return;
+  const root = workRoot();
+  if (path.relative(root, pane.dir).startsWith('..') || path.isAbsolute(path.relative(root, pane.dir))) throw new Error(`作業フォルダが置き場（${root}）の外です: ${pane.dir}`);
+  if (pane.prep === 'worktree') send('pty:data', id, 'リポジトリを準備しています…\r\n');
+  for (const s of localPrep(pane)) {
+    if (s.mkdir) { fs.mkdirSync(s.mkdir, { recursive: true }); continue; }
+    if (s.unlessExists && fs.existsSync(path.join(s.git[2], s.unlessExists))) continue;
+    try { await git(s.git); } catch (e) { if (!s.optional) throw e; }
+  }
+}
+
+ipcMain.handle('pty:start', async (_e, id, pane, { cols, rows, resume }) => {
+  if (ptys.has(id) || preparing.has(id)) throw new Error('このペインは既に起動しています。');
   const local = pane.place !== 'ssh';
   const { file, args } = buildLaunch(pane, { resume });
+  if (local) {
+    preparing.set(id, false);
+    let closed;
+    try { await prepare(id, pane); } finally { closed = preparing.get(id); preparing.delete(id); }
+    if (closed) return; // 準備中に閉じられたペインは起動しない
+  }
   let cwd = os.homedir();
   if (local && pane.dir) {
     if (!fs.existsSync(pane.dir) || !fs.statSync(pane.dir).isDirectory()) throw new Error(`フォルダが見つかりません: ${pane.dir}`);
@@ -101,6 +130,7 @@ ipcMain.handle('pty:start', (_e, id, pane, { cols, rows, resume }) => {
 ipcMain.on('pty:write', (_e, id, d) => ptys.get(id)?.proc.write(d));
 ipcMain.on('pty:resize', (_e, id, c, r) => { try { ptys.get(id)?.proc.resize(c, r); } catch { /* 終了直後の競合 */ } });
 ipcMain.handle('pty:kill', (_e, id) => {
+  if (preparing.has(id)) preparing.set(id, true);
   const p = ptys.get(id);
   if (!p) return;
   ptys.delete(id);
