@@ -372,7 +372,7 @@ function limiter(max) {
 
 /* ---------- 端末のリンクから開くファイル ---------- */
 const FILE_MAX_BYTES = 50 * 1024 * 1024;
-// 接続先のファイルを標準出力へ出すコマンド。1行目が絶対パス、続きが中身。
+// 接続先のファイルを標準出力へ出すスクリプト（標準入力で sh に渡す。パスを接続先のログインシェルに解釈させない）。1行目が絶対パス、続きが中身。
 // path は links.js の fileTarget を通した、絶対パス・"~/…"・"./…"。"./…" は tmux のペインが今いるフォルダから数え、
 // 分からなければ起動したフォルダ（dir）から。終了コード: 2 = 無い（探したパスを stderr に出す）、3 = 大きすぎる、4 = 読めない
 function remoteReadCommand(path, { tmux, dir } = {}) {
@@ -383,7 +383,7 @@ function remoteReadCommand(path, { tmux, dir } = {}) {
     find = `${now}[ -n "$b" ] || b=${remoteDir(dir)}; f="$b"/${sq(path.slice(2))}`;
   }
   const script = `${find}; [ -f "$f" ] || { printf %s "$f" >&2; exit 2; }; [ -r "$f" ] || exit 4; [ "$(wc -c < "$f")" -le ${FILE_MAX_BYTES} ] || exit 3; printf '%s\\n' "$f"; cat "$f"`;
-  return `sh -c ${sq(script)}`;
+  return `${script}\n`;
 }
 
 module.exports = { limiter, remoteReadCommand, FILE_MAX_BYTES, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
