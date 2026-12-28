@@ -5,7 +5,7 @@
 
 ## 入れ方・更新（Windows の PowerShell）
 
-下の「開発」の手順で作った `agent-toban.zip` を展開し、`install.ps1` を実行する。Windows 10 (1809) 以降が必要。Electron 本体は公式の GitHub Releases から取得し、SHA-256 を照合する。
+[Releases](https://github.com/guchi-apps/agent-toban/releases/latest) から `agent-toban.zip` をダウンロードして展開し、展開したフォルダで `install.ps1` を実行する。Windows 10 (1809) 以降が必要。Electron 本体は公式の GitHub Releases から取得し、SHA-256 を照合する。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install.ps1 -SshHost user@100.64.0.1 -SshName サブPC
