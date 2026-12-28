@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'">
+<title>Agent Toban</title>
+<link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside id="side">
+  <button id="new" class="primary" title="Ctrl+Shift+N">エージェントを追加</button>
+  <section>
+    <h2>開いているエージェント</h2>
+    <ul id="open-list" class="list"></ul>
+  </section>
+  <section id="hosts"></section>
+  <button id="add-host" class="quiet">SSH接続先を追加</button>
+</aside>
+<main>
+  <header id="bar">
+    <p id="summary" role="status"></p>
+    <div class="seg" id="cols" role="group" aria-label="列数">
+      <button data-c="0">自動</button><button data-c="1">1列</button><button data-c="2">2列</button><button data-c="3">3列</button><button data-c="4">4列</button>
+    </div>
+    <div class="seg" role="group" aria-label="文字サイズ">
+      <button id="font-down" aria-label="文字を小さく">A−</button><button id="font-up" aria-label="文字を大きく">A＋</button>
+    </div>
+    <button id="cast-toggle" class="quiet" title="Ctrl+Shift+B">まとめて指示</button>
+  </header>
+  <div id="grid"></div>
+  <div id="empty" hidden>
+    <h1>まだ何も開いていません</h1>
+    <p>AIエージェントを追加すると、ここに並んで表示されます。<br>左の一覧から、SSH接続先で動いているセッションも開けます。</p>
+    <button class="primary" id="new2">エージェントを追加</button>
+  </div>
+  <form id="cast" hidden>
+    <div id="cast-targets"></div>
+    <div class="cast-row">
+      <textarea id="cast-text" rows="2" placeholder="選んだエージェントに同じ指示を送る（Ctrl+Enterで送信）" aria-label="まとめて送る指示"></textarea>
+      <button class="primary" type="submit">送信</button>
+    </div>
+  </form>
+</main>
+
+<dialog id="dlg-new">
+  <form method="dialog">
+    <h1>エージェントを追加</h1>
+    <fieldset class="choices" id="f-agent">
+      <legend>種類</legend>
+      <label><input type="radio" name="agent" value="claude" checked><span>Claude Code</span></label>
+      <label><input type="radio" name="agent" value="codex"><span>Codex</span></label>
+      <label><input type="radio" name="agent" value="gemini"><span>Gemini</span></label>
+      <label><input type="radio" name="agent" value="shell"><span>ターミナル</span></label>
+      <label><input type="radio" name="agent" value="custom"><span>その他</span></label>
+    </fieldset>
+    <label class="field" id="row-command" hidden>実行するコマンド<input id="f-command" placeholder="aider --model sonnet" spellcheck="false"></label>
+    <label class="field">動かす場所<select id="f-place"></select></label>
+    <div class="field"><label for="f-dir">作業フォルダ</label>
+      <div class="with-btn"><input id="f-dir" list="recent" spellcheck="false"><button type="button" id="f-pick">選ぶ</button></div>
+      <datalist id="recent"></datalist>
+    </div>
+    <label class="field">表示名<input id="f-title" placeholder="空欄ならフォルダ名"></label>
+    <p class="error" id="new-error" role="alert"></p>
+    <menu><button type="button" class="quiet" data-close>キャンセル</button><button class="primary" type="submit">追加</button></menu>
+  </form>
+</dialog>
+
+<dialog id="dlg-host">
+  <form method="dialog">
+    <h1>SSH接続先を追加</h1>
+    <label class="field">表示名<input id="h-name" placeholder="サブPC"></label>
+    <label class="field">接続先<input id="h-target" placeholder="user@100.64.0.1" spellcheck="false" required></label>
+    <p class="hint">接続先には tmux が必要です。鍵認証か Tailscale SSH で、パスワードなしで入れるようにしておいてください。</p>
+    <p class="error" id="host-error" role="alert"></p>
+    <menu><button type="button" class="quiet" data-close>キャンセル</button><button class="primary" type="submit">追加</button></menu>
+  </form>
+</dialog>
+
+<dialog id="dlg-confirm">
+  <form method="dialog"><h1 id="c-title"></h1><p id="c-body"></p>
+  <menu><button value="no" class="quiet">キャンセル</button><button value="yes" class="danger" id="c-yes"></button></menu></form>
+</dialog>
+
+<script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
+<script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+<script src="../node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js"></script>
+<script src="../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
+<script src="classify.js"></script>
+<script src="renderer.js"></script>
+</body>
+</html>

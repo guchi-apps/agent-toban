@@ -1,0 +1,395 @@
+'use strict';
+/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, classify, bridge */
+const $ = (s, r = document) => r.querySelector(s);
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+const AGENTS = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini', shell: 'ターミナル', custom: 'その他' };
+const STATUS = { starting: '起動中', busy: '作業中', waiting: '確認待ち', done: '完了', idle: '待機中', stopped: '停止' };
+const THEME = {
+  background: '#101a1e', foreground: '#dbe5e8', cursor: '#f0b440', cursorAccent: '#101a1e', selectionBackground: '#3d5b68',
+  black: '#22333a', red: '#e87d6c', green: '#82c896', yellow: '#e6bd62', blue: '#76a9e0', magenta: '#c69adb', cyan: '#62b6cb', white: '#cdd9dc',
+  brightBlack: '#6f868f', brightRed: '#f39a8b', brightGreen: '#a0dbb1', brightYellow: '#f5d385', brightBlue: '#9bc3ee', brightMagenta: '#dab7ea', brightCyan: '#8dd0e0', brightWhite: '#ffffff',
+};
+
+let state = { hosts: [], panes: [], columns: 0, fontSize: 13, recent: [] };
+let home = '';
+const views = new Map(); // pane.id -> 画面側の実体（端末・状態）
+const remote = new Map(); // host.target -> { sessions, error, loading }
+let focused = null, maxed = null;
+
+let saveTimer;
+function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => bridge.save(state), 200); }
+const cleanErr = (e) => String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+const hostName = (t) => state.hosts.find((h) => h.target === t)?.name || t;
+const placeText = (p) => (p.place === 'ssh' ? hostName(p.host) + (p.dir ? `  ${p.dir}` : '') : p.dir || home);
+
+/* ---------- ペイン ---------- */
+function addPane(pane) { state.panes.push(pane); mount(pane); layout(); focusPane(pane.id); start(pane, false); save(); }
+
+function mount(pane) {
+  const term = new Terminal({
+    allowProposedApi: true, theme: THEME, fontSize: state.fontSize, scrollback: 8000, minimumContrastRatio: 3,
+    fontFamily: '"Cascadia Mono", "BIZ UDGothic", Consolas, "Noto Sans Mono CJK JP", monospace',
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.loadAddon(new Unicode11Addon.Unicode11Addon());
+  term.unicode.activeVersion = '11';
+  term.loadAddon(new WebLinksAddon.WebLinksAddon((_e, url) => window.open(url)));
+
+  const title = el('span', { className: 'title', textContent: pane.title, title: 'ダブルクリックで名前を変更' });
+  const st = el('span', { className: 'st' });
+  const maxBtn = el('button', { textContent: '拡大', title: 'Ctrl+Shift+M', onclick: () => toggleMax(pane.id) });
+  const closeBtn = el('button', { textContent: '閉じる', onclick: () => closePane(pane.id) });
+  const head = el('header', { draggable: true }, el('span', { className: 'lamp' }), title,
+    el('span', { className: 'where', textContent: placeText(pane), title: placeText(pane) }), st, maxBtn, closeBtn);
+  const box = el('div', { className: 'term' });
+  const root = el('section', { className: 'pane' }, head, box);
+  root.setAttribute('aria-label', pane.title);
+  $('#grid').append(root);
+  term.open(box);
+
+  const v = { pane, term, fit, root, st, title, maxBtn, status: 'starting', running: false, lastOut: 0, quietSince: 0, over: null };
+  views.set(pane.id, v);
+
+  term.onData((d) => { if (v.running) bridge.write(pane.id, d); });
+  term.onResize(({ cols, rows }) => bridge.resize(pane.id, cols, rows));
+  term.onBell(() => { if (v.running && v.status !== 'busy') alertUser(v, 'から通知があります'); });
+  term.textarea.addEventListener('focus', () => focusPane(pane.id, false));
+  term.attachCustomKeyEventHandler((e) => keyInTerm(e, v));
+  title.ondblclick = () => rename(v);
+  head.ondblclick = (e) => { if (e.target !== title && !e.target.closest('button, input')) toggleMax(pane.id); };
+  dragSetup(v, head);
+  let t;
+  new ResizeObserver(() => { clearTimeout(t); t = setTimeout(() => refit(v), 60); }).observe(box);
+  setStatus(v, 'starting');
+  return v;
+}
+
+function refit(v) { if (v.root.offsetParent && views.has(v.pane.id)) { try { v.fit.fit(); } catch { /* 非表示中は測れない */ } } }
+
+async function start(pane, resume) {
+  const v = views.get(pane.id);
+  v.over?.remove(); v.over = null;
+  refit(v);
+  setStatus(v, 'starting');
+  v.running = true; v.lastOut = Date.now(); // 起動直後の出力・入力を取りこぼさない
+  try {
+    await bridge.start(pane.id, pane, { cols: v.term.cols, rows: v.term.rows, resume });
+    bridge.resize(pane.id, v.term.cols, v.term.rows); // 起動中に変わったサイズを反映
+    pane.started = true; save();
+  } catch (e) { v.running = false; stopped(v, cleanErr(e), !resume); }
+}
+
+function stopped(v, msg, sameAgain) {
+  setStatus(v, 'stopped');
+  v.over?.remove();
+  const p = v.pane, ssh = p.place === 'ssh';
+  const kids = [el('p', { textContent: msg })];
+  const canResume = !ssh && ['claude', 'codex', 'gemini'].includes(p.agent) && p.started;
+  if (canResume && !sameAgain) kids.push(el('button', { textContent: '続きから開く', onclick: () => start(p, true) }));
+  kids.push(el('button', {
+    textContent: ssh ? '再接続' : canResume ? '新しい会話で開く' : 'もう一度開く',
+    onclick: () => { if (p.agent === 'claude' && p.started && !ssh) p.sessionId = crypto.randomUUID(); v.term.reset(); start(p, false); },
+  }));
+  v.over = el('div', { className: 'over' }, ...kids);
+  v.root.append(v.over);
+}
+
+bridge.onData((id, d) => { const v = views.get(id); if (v) { v.lastOut = Date.now(); v.term.write(d); } });
+bridge.onExit((id, code) => {
+  const v = views.get(id); if (!v) return;
+  v.running = false;
+  const ssh = v.pane.place === 'ssh';
+  let msg = code === 0 ? '終了しました。' : `終了しました（コード ${code}）。`;
+  if (ssh && code === 255) msg = 'SSH接続が切れました。接続先のエージェントは動き続けています。';
+  else if (code === 9009 || code === 127 || (code === 1 && /認識されていません|not recognized/.test(tailText(v)))) msg = `${AGENTS[v.pane.agent]} のコマンドが見つかりません。インストールして、アプリを開き直してください。`;
+  stopped(v, msg);
+  if (ssh) refreshHost(v.pane.host);
+});
+bridge.onFocusPane((id) => focusPane(id));
+
+async function closePane(id) {
+  const v = views.get(id); if (!v) return;
+  const local = v.pane.place !== 'ssh';
+  if (v.running && local && !(await confirmBox(`「${v.pane.title}」を閉じますか？`, 'このPCで動いているエージェントを止めます。作業中の処理は中断されます。', '止めて閉じる'))) return;
+  await bridge.kill(id);
+  v.term.dispose(); v.root.remove(); views.delete(id);
+  state.panes = state.panes.filter((p) => p.id !== id);
+  if (maxed === id) maxed = null;
+  if (focused === id) { focused = null; if (state.panes[0]) focusPane(state.panes[0].id); }
+  layout(); save();
+  if (!local) refreshHost(v.pane.host);
+}
+
+function rename(v) {
+  const input = el('input', { value: v.pane.title });
+  let over = false;
+  const done = (ok) => {
+    if (over) return; over = true;
+    if (ok && input.value.trim()) { v.pane.title = v.title.textContent = input.value.trim(); v.root.setAttribute('aria-label', v.pane.title); save(); }
+    input.replaceWith(v.title); renderSide();
+  };
+  input.onkeydown = (e) => { if (e.isComposing) return; if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); };
+  input.onblur = () => done(true);
+  v.title.replaceWith(input); input.focus(); input.select();
+}
+
+let dragId = null;
+function dragSetup(v, head) {
+  head.ondragstart = (e) => { dragId = v.pane.id; e.dataTransfer.effectAllowed = 'move'; v.root.classList.add('dragging'); };
+  head.ondragend = () => { dragId = null; document.querySelectorAll('.dragging, .drop').forEach((n) => n.classList.remove('dragging', 'drop')); };
+  v.root.ondragover = (e) => { if (dragId && dragId !== v.pane.id) { e.preventDefault(); v.root.classList.add('drop'); } };
+  v.root.ondragleave = () => v.root.classList.remove('drop');
+  v.root.ondrop = (e) => {
+    if (!dragId) return;
+    e.preventDefault();
+    const a = state.panes.findIndex((p) => p.id === dragId), b = state.panes.findIndex((p) => p.id === v.pane.id);
+    [state.panes[a], state.panes[b]] = [state.panes[b], state.panes[a]];
+    layout(); save();
+  };
+}
+
+/* ---------- 配置とフォーカス ---------- */
+function layout() {
+  const n = state.panes.length, grid = $('#grid');
+  const cols = Math.max(1, Math.min(n || 1, state.columns || (n <= 1 ? 1 : n <= 4 ? 2 : 3)));
+  grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  // DOMを動かさず order で並べる（端末のスクロール位置とフォーカスを保つ）
+  state.panes.forEach((p, i) => {
+    const r = views.get(p.id).root;
+    r.style.order = i;
+    r.style.gridColumn = i === n - 1 && n % cols ? `span ${cols - (n % cols) + 1}` : '';
+    r.classList.toggle('maxed', p.id === maxed);
+    views.get(p.id).maxBtn.textContent = p.id === maxed ? '戻す' : '拡大';
+  });
+  grid.classList.toggle('max', !!maxed);
+  $('#empty').hidden = n > 0;
+  document.querySelectorAll('#cols button').forEach((b) => b.setAttribute('aria-pressed', Number(b.dataset.c) === state.columns));
+  if (!n) $('#cast').hidden = true;
+  renderSide();
+}
+function toggleMax(id) { maxed = maxed === id ? null : id; layout(); focusPane(id); }
+function focusPane(id, grab = true) {
+  const v = views.get(id); if (!v) return;
+  if (maxed && maxed !== id) { maxed = id; layout(); }
+  focused = id;
+  for (const o of views.values()) o.root.classList.toggle('focus', o === v);
+  if (v.status === 'done') setStatus(v, 'idle');
+  if (grab) { v.root.scrollIntoView({ block: 'nearest' }); v.term.focus(); }
+  renderSide();
+}
+
+/* ---------- 状態の判定 ---------- */
+function tailText(v) {
+  const b = v.term.buffer.active, out = [];
+  for (let y = b.baseY + v.term.rows - 1; y >= b.baseY && out.length < 15; y--) {
+    const s = b.getLine(y)?.translateToString(true);
+    if (s && s.trim()) out.unshift(s);
+  }
+  return out.join('\n');
+}
+function setStatus(v, s) {
+  if (v.status === s && v.root.dataset.s) return;
+  v.status = s; v.root.dataset.s = s; v.st.textContent = STATUS[s];
+  renderSide();
+}
+const lookingAt = (v) => focused === v.pane.id && document.hasFocus();
+function alertUser(v, what) { if (!lookingAt(v)) bridge.notify(v.pane.id, v.pane.title, `${v.pane.title}${what}`); }
+
+function tick() {
+  const now = Date.now();
+  for (const v of views.values()) {
+    if (!v.running) continue;
+    const plain = v.pane.agent === 'shell' && !v.pane.attach;
+    const s = plain ? 'idle' : classify(tailText(v));
+    if (s === 'idle') {
+      if (v.status === 'idle' || v.status === 'done') continue;
+      if (v.status === 'starting') { if (now - v.lastOut > 1500) setStatus(v, 'idle'); continue; }
+      // 描き直しの一瞬を「完了」と誤らないよう、3秒続いてから確定する
+      v.quietSince ||= now;
+      if (now - v.quietSince < 3000) continue;
+      const finished = v.status === 'busy';
+      setStatus(v, finished && !lookingAt(v) ? 'done' : 'idle');
+      if (finished) alertUser(v, 'の作業が終わりました');
+    } else {
+      v.quietSince = 0;
+      if (s === v.status) continue;
+      setStatus(v, s);
+      if (s === 'waiting') alertUser(v, 'が確認を待っています');
+    }
+  }
+}
+
+/* ---------- サイドバー ---------- */
+function item(s, name, tip, onclick, current) {
+  const b = el('button', { onclick, title: tip }, el('span', { className: 'lamp' }), el('span', { className: 'name', textContent: name }), el('span', { className: 'st', textContent: STATUS[s] }));
+  b.dataset.s = s; if (current) b.setAttribute('aria-current', 'true');
+  return el('li', {}, b);
+}
+let sideQueued = false;
+function renderSide() { if (!sideQueued) { sideQueued = true; requestAnimationFrame(() => { sideQueued = false; drawSide(); }); } }
+function drawSide() {
+  const vs = state.panes.map((p) => views.get(p.id)).filter(Boolean);
+  $('#open-list').replaceChildren(...(vs.length ? vs.map((v) => item(v.status, v.pane.title, placeText(v.pane), () => focusPane(v.pane.id), v.pane.id === focused)) : [el('li', { className: 'note', textContent: 'なし' })]));
+
+  $('#hosts').replaceChildren(...state.hosts.map((h) => {
+    const r = remote.get(h.target) || {};
+    const opened = new Set(state.panes.filter((p) => p.place === 'ssh' && p.host === h.target).map((p) => p.tmux));
+    const rest = (r.sessions || []).filter((s) => !opened.has(s.name));
+    const body = r.error ? el('p', { className: 'note bad', textContent: `接続できません: ${r.error}` })
+      : !r.sessions ? el('p', { className: 'note', textContent: '確認しています…' })
+      : !rest.length ? el('p', { className: 'note', textContent: r.sessions.length ? 'すべて開いています' : '動いているセッションはありません' })
+      : el('ul', { className: 'list' }, ...rest.map((s) => item(classify(s.tail.join('\n')), s.name, s.path, () => openRemote(h, s))));
+    return el('section', {}, el('div', { className: 'host-head' }, el('h2', { textContent: `${h.name}で動作中`, title: h.target }),
+      el('button', { className: 'quiet', textContent: '更新', onclick: () => refreshHost(h.target) }),
+      el('button', { className: 'quiet', textContent: '削除', onclick: () => removeHost(h) })), body);
+  }));
+
+  const c = (s) => vs.filter((v) => v.status === s).length;
+  const sum = $('#summary'); sum.replaceChildren();
+  if (vs.length) {
+    if (c('waiting')) sum.append(el('b', { textContent: `確認待ち ${c('waiting')}件` }), '　');
+    sum.append(`作業中 ${c('busy')}件　全 ${vs.length}件`);
+  }
+  $('#cast-toggle').disabled = !vs.length;
+  if (!$('#cast').hidden) drawTargets();
+}
+function openRemote(h, s) {
+  addPane({ id: crypto.randomUUID(), title: s.name, agent: 'shell', place: 'ssh', host: h.target, dir: s.path, tmux: s.name, attach: true });
+}
+async function refreshHost(target) {
+  const r = remote.get(target) || {};
+  if (r.loading || !state.hosts.some((h) => h.target === target)) return;
+  remote.set(target, { ...r, loading: true });
+  const res = await bridge.listRemote(target);
+  remote.set(target, res);
+  renderSide();
+}
+async function removeHost(h) {
+  if (!(await confirmBox(`「${h.name}」を一覧から削除しますか？`, '接続先で動いているエージェントには影響しません。', '削除'))) return;
+  state.hosts = state.hosts.filter((x) => x !== h); remote.delete(h.target); save(); renderSide();
+}
+
+/* ---------- ダイアログ ---------- */
+function confirmBox(title, body, yes) {
+  const d = $('#dlg-confirm');
+  $('#c-title').textContent = title; $('#c-body').textContent = body; $('#c-yes').textContent = yes;
+  d.returnValue = ''; d.showModal();
+  return new Promise((r) => { d.onclose = () => r(d.returnValue === 'yes'); });
+}
+const agentVal = () => $('input[name=agent]:checked').value;
+function syncNew() {
+  const ssh = $('#f-place').value !== 'local';
+  $('#row-command').hidden = agentVal() !== 'custom';
+  $('#f-pick').hidden = ssh;
+  $('#f-dir').placeholder = ssh ? '~/apps/project' : home;
+  const key = ssh ? $('#f-place').value : 'local';
+  $('#recent').replaceChildren(...state.recent.filter((r) => r.place === key).map((r) => el('option', { value: r.dir })));
+}
+function openNew() {
+  $('#f-place').replaceChildren(el('option', { value: 'local', textContent: 'このPC' }), ...state.hosts.map((h) => el('option', { value: h.target, textContent: `${h.name}（SSH）` })));
+  $('#f-title').value = ''; $('#new-error').textContent = '';
+  $('#f-dir').value = state.recent.find((r) => r.place === 'local')?.dir || '';
+  syncNew(); $('#dlg-new').showModal();
+}
+$('#f-place').onchange = () => { $('#f-dir').value = state.recent.find((r) => r.place === $('#f-place').value)?.dir || ''; syncNew(); };
+$('#f-agent').onchange = syncNew;
+$('#f-pick').onclick = async () => { const d = await bridge.pickDir($('#f-dir').value); if (d) $('#f-dir').value = d; };
+$('#dlg-new form').onsubmit = (e) => {
+  e.preventDefault();
+  const agent = agentVal(), place = $('#f-place').value, dir = $('#f-dir').value.trim().replace(/^"(.*)"$/, '$1'), command = $('#f-command').value.trim();
+  if (agent === 'custom' && !command) { $('#new-error').textContent = '実行するコマンドを入力してください。'; return; }
+  const base = dir.split(/[\\/]/).filter((s) => s && s !== '~').pop();
+  const id = crypto.randomUUID();
+  const pane = { id, title: $('#f-title').value.trim() || (base ? `${base} · ${AGENTS[agent]}` : AGENTS[agent]), agent, command, dir, place: place === 'local' ? 'local' : 'ssh', sessionId: crypto.randomUUID() };
+  if (pane.place === 'ssh') Object.assign(pane, { host: place, tmux: `toban-${agent}-${id.slice(0, 6)}` });
+  if (dir) state.recent = [{ place, dir }, ...state.recent.filter((r) => r.place !== place || r.dir !== dir)].slice(0, 30);
+  $('#dlg-new').close(); addPane(pane);
+};
+$('#dlg-host form').onsubmit = (e) => {
+  e.preventDefault();
+  const target = $('#h-target').value.trim();
+  if (!/^(?!-)[A-Za-z0-9._-]+(@[A-Za-z0-9._:-]+)?$/.test(target)) { $('#host-error').textContent = '「ユーザー名@ホスト名」の形で入力してください。'; return; }
+  if (state.hosts.some((h) => h.target === target)) { $('#host-error').textContent = 'この接続先は登録済みです。'; return; }
+  state.hosts.push({ name: $('#h-name').value.trim() || target, target });
+  $('#dlg-host').close(); save(); renderSide(); refreshHost(target);
+};
+document.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => b.closest('dialog').close(); });
+$('#new').onclick = $('#new2').onclick = openNew;
+$('#add-host').onclick = () => { $('#h-name').value = $('#h-target').value = $('#host-error').textContent = ''; $('#dlg-host').showModal(); };
+
+/* ---------- まとめて指示 ---------- */
+const castOff = new Set();
+function drawTargets() {
+  $('#cast-targets').replaceChildren(...state.panes.map((p) => {
+    const cb = el('input', { type: 'checkbox', checked: !castOff.has(p.id), disabled: !views.get(p.id).running });
+    cb.dataset.id = p.id;
+    cb.onchange = () => (cb.checked ? castOff.delete(p.id) : castOff.add(p.id));
+    return el('label', {}, cb, p.title);
+  }));
+}
+function toggleCast() {
+  const c = $('#cast');
+  if (!state.panes.length) return;
+  c.hidden = !c.hidden; $('#cast-toggle').setAttribute('aria-pressed', !c.hidden);
+  if (!c.hidden) { drawTargets(); $('#cast-text').focus(); }
+}
+$('#cast-toggle').onclick = toggleCast;
+$('#cast-text').onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey && !e.isComposing) { e.preventDefault(); $('#cast').requestSubmit(); } };
+$('#cast').onsubmit = (e) => {
+  e.preventDefault();
+  const text = $('#cast-text').value.trim(); if (!text) return;
+  const ids = [...document.querySelectorAll('#cast-targets input:checked:not(:disabled)')].map((c) => c.dataset.id);
+  if (!ids.length) return;
+  for (const id of ids) {
+    const v = views.get(id);
+    v.term.paste(text);
+    // 貼り付けの処理が終わる前の Enter は改行扱いになるCLIがあるため少し待つ
+    setTimeout(() => { if (v.running) bridge.write(id, '\r'); }, 250);
+  }
+  $('#cast-text').value = '';
+};
+
+/* ---------- キー操作・表示設定 ---------- */
+function shortcut(e) {
+  if (e.isComposing || !e.ctrlKey || e.altKey) return false;
+  if (e.shiftKey) {
+    const f = { KeyN: openNew, KeyM: () => focused && toggleMax(focused), KeyB: toggleCast }[e.code];
+    if (f) { f(); return true; }
+  }
+  if (e.key === 'Tab' && state.panes.length) {
+    const i = state.panes.findIndex((p) => p.id === focused), n = state.panes.length;
+    focusPane(state.panes[(i + (e.shiftKey ? n - 1 : 1) + n) % n].id); return true;
+  }
+  if (!e.shiftKey && /^Digit[1-9]$/.test(e.code)) { const p = state.panes[Number(e.code[5]) - 1]; if (p) focusPane(p.id); return true; }
+  return false;
+}
+window.addEventListener('keydown', (e) => {
+  if (document.querySelector('dialog[open]')) return;
+  if (shortcut(e)) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+function keyInTerm(e, v) {
+  if (e.type !== 'keydown') return !(e.key === 'Enter' && e.shiftKey);
+  if (e.ctrlKey && !e.altKey && e.code === 'KeyC' && v.term.hasSelection()) { bridge.copy(v.term.getSelection()); v.term.clearSelection(); e.preventDefault(); return false; }
+  if (e.ctrlKey && !e.altKey && e.code === 'KeyV') return false; // ブラウザ標準の貼り付けに任せる
+  if (e.key === 'Enter' && e.shiftKey && !e.isComposing) { e.preventDefault(); if (v.running) bridge.write(v.pane.id, '\n'); return false; }
+  return true;
+}
+$('#cols').onclick = (e) => { const c = e.target.dataset.c; if (c !== undefined) { state.columns = Number(c); maxed = null; layout(); save(); } };
+function font(d) { state.fontSize = Math.min(24, Math.max(8, state.fontSize + d)); for (const v of views.values()) { v.term.options.fontSize = state.fontSize; refit(v); } save(); }
+$('#font-down').onclick = () => font(-1);
+$('#font-up').onclick = () => font(1);
+
+/* ---------- 起動 ---------- */
+(async () => {
+  const r = await bridge.load(); home = r.home;
+  if (r.data) state = { ...state, ...r.data };
+  for (const p of state.panes) mount(p);
+  layout();
+  if (state.panes[0]) focusPane(state.panes[0].id);
+  await new Promise((f) => setTimeout(f, 100)); // 配置が決まってから端末サイズを測る
+  for (const p of state.panes) start(p, !!p.started);
+  for (const h of state.hosts) refreshHost(h.target);
+  setInterval(tick, 700);
+  setInterval(() => state.hosts.forEach((h) => refreshHost(h.target)), 30000);
+})();
