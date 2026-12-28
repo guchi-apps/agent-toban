@@ -40,6 +40,55 @@ function sshArgs(host) {
     '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', host];
 }
 
+// "owner/repo" か GitHub の URL を "owner/repo" にそろえる。使えない形なら null
+function repoOf(s) {
+  const m = String(s || '').trim().replace(/\.git$/, '').match(/^(?:https:\/\/github\.com\/)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/?$/);
+  if (!m || /^\./.test(m[1]) || /^\./.test(m[2])) return null;
+  return `${m[1]}/${m[2]}`;
+}
+const cloneUrl = (repo) => `https://github.com/${repo}.git`;
+
+// 作業フォルダの準備（初回だけ効く。フォルダがあれば何もしない）
+// worktree の元になる本体は「<worktree の親>-worktrees」の "-worktrees" を除いた場所に置く
+//   例: ~/apps/foo-worktrees/toban-1a2b3c4d の本体は ~/apps/foo（IssueDeck と同じ並び）
+function worktreeSteps(p, base) {
+  const repo = repoOf(p.repo);
+  if (!repo) throw new Error(`リポジトリの形式が正しくありません: ${p.repo || '(未入力)'}（例: guchi-apps/agent-toban）`);
+  return [
+    { git: ['clone', cloneUrl(repo), base], unlessExists: '.git' },
+    { git: ['-C', base, 'fetch', '-q', 'origin'] },
+    { git: ['-C', base, 'remote', 'set-head', 'origin', '-a'], optional: true },
+    { git: ['-C', base, 'worktree', 'add', '-q', '--detach', p.dir, 'origin/HEAD'] },
+  ];
+}
+const worktreeBase = (dir, dirname) => {
+  const parent = dirname(dir);
+  if (!/-worktrees$/.test(parent)) throw new Error(`作業用コピーの置き場が想定と違います: ${dir}`);
+  return parent.replace(/-worktrees$/, '');
+};
+
+// このPC用。main プロセスが順に実行する
+function localPrep(p, pathMod = require('node:path')) {
+  if (p.prep === 'mkdir') return [{ mkdir: p.dir }];
+  if (p.prep === 'worktree') return worktreeSteps(p, worktreeBase(p.dir, pathMod.dirname));
+  return [];
+}
+
+// SSH 接続先用。tmux を起こす前に同じ ssh の中で sh として実行する
+function remotePrep(p) {
+  if (!p.prep) return '';
+  const dir = remoteDir(p.dir);
+  if (p.prep === 'mkdir') return `mkdir -p ${dir}`;
+  if (p.prep !== 'worktree') throw new Error(`不明な準備です: ${p.prep}`);
+  const base = worktreeBase(p.dir, (d) => d.replace(/\/+[^/]*\/*$/, ''));
+  const steps = worktreeSteps(p, '@@BASE').map((s) => {
+    const cmd = 'git ' + s.git.map((a) => (a === '@@BASE' ? remoteDir(base) : a === p.dir ? dir : sq(a))).join(' ');
+    if (s.unlessExists) return `{ [ -e ${remoteDir(base)}/${s.unlessExists} ] || ${cmd}; }`;
+    return s.optional ? `{ ${cmd} >/dev/null 2>&1; true; }` : cmd;
+  });
+  return `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin; if [ ! -e ${dir} ]; then echo 'リポジトリを準備しています…'; ${steps.join(' && ')} || { echo 'リポジトリの準備に失敗しました。上のメッセージを確認してください。'; false; }; fi`;
+}
+
 function buildLaunch(p, { platform = process.platform, resume = false } = {}) {
   const win = platform === 'win32';
   if (p.place === 'ssh') {
@@ -53,6 +102,8 @@ function buildLaunch(p, { platform = process.platform, resume = false } = {}) {
       remote = `${TMUX} new-session -A -s ${sq(p.tmux)} -c ${remoteDir(p.dir)}`;
       // claude 等は ~/.local/bin にあり、対話ログインシェルでないと見つからないことがある
       if (cmd) remote += ' ' + sq(`exec $SHELL -lic ${sq(cmd)}`);
+      const prep = remotePrep(p);
+      if (prep) remote = `${prep} && ${remote}`;
     }
     return { file, args: ['-t', ...sshArgs(p.host), remote] };
   }
@@ -70,10 +121,20 @@ const LIST_SCRIPT = `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin
 command -v tmux >/dev/null 2>&1 || { echo '@@NOTMUX'; exit 0; }
 tmux -u list-sessions -F '#{session_name}|#{session_activity}|#{session_path}' 2>/dev/null | while IFS= read -r l; do
 printf '@@S|%s\\n' "$l"
+p=\${l#*|}; p=\${p#*|}; printf '@@O|%s\\n' "$(git -C "$p" config --get remote.origin.url 2>/dev/null)"
 tmux -u capture-pane -p -t "=\${l%%|*}:" </dev/null 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15
 done
 echo '@@END'
 `;
+
+// IssueDeck が起こしたセッション（tmux 名が "<repo>-issue-<番号>"）なら、どの Issue かを返す。
+// owner は tmux の名前に無いので、作業フォルダの origin から取る
+function issueOf(name, originUrl) {
+  const n = String(name || '').match(/-issue-([1-9]\d{0,8})$/);
+  const m = String(originUrl || '').trim().match(/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/);
+  const repo = m && repoOf(m[1]);
+  return n && repo ? { repo, number: Number(n[1]) } : null;
+}
 
 function parseSessions(out) {
   if (out.includes('@@NOTMUX')) throw new Error('接続先に tmux が入っていません。');
@@ -84,6 +145,10 @@ function parseSessions(out) {
     if (line.startsWith('@@S|')) {
       const [name, activity, ...path] = line.slice(4).split('|');
       list.push({ name, activity: Number(activity) || 0, path: path.join('|'), tail: [] });
+    } else if (line.startsWith('@@O|') && list.length) {
+      const s = list[list.length - 1];
+      const issue = issueOf(s.name, line.slice(4));
+      if (issue) s.issue = issue;
     } else if (list.length) list[list.length - 1].tail.push(line);
   }
   return list;
@@ -94,4 +159,50 @@ function sshError(stderr) {
   return (stderr || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^Warning: Permanently added/.test(l)).slice(-4).join('\n');
 }
 
-module.exports = { sshError, buildLaunch, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+// Claude Code の会話ログ（jsonl の末尾）から、まだ結果の返っていない最後のツール呼び出しを取り出す。
+// 形式は非公開なので、読めない行や想定外の形は黙って飛ばす（カードが出ないだけで端末では答えられる）
+function pendingFromTranscript(text) {
+  const done = new Set(), calls = [];
+  for (const line of String(text || '').split('\n')) {
+    let o; try { o = JSON.parse(line); } catch { continue; }
+    const c = o?.message?.content;
+    if (!Array.isArray(c)) continue;
+    for (const b of c) {
+      if (b?.type === 'tool_result' && b.tool_use_id) done.add(b.tool_use_id);
+      else if (o.type === 'assistant' && b?.type === 'tool_use' && b.id) calls.push(b);
+    }
+  }
+  const t = calls.reverse().find((b) => !done.has(b.id));
+  if (!t) return null;
+  const i = t.input && typeof t.input === 'object' ? t.input : {};
+  const str = (v) => (typeof v === 'string' ? v : '');
+  if (t.name === 'ExitPlanMode') return str(i.plan) ? { kind: 'plan', tool: t.name, plan: i.plan } : null;
+  if (t.name === 'AskUserQuestion' && Array.isArray(i.questions)) {
+    const questions = i.questions.filter((q) => q && str(q.question)).map((q) => ({
+      question: q.question, header: str(q.header), multiSelect: !!q.multiSelect,
+      options: (Array.isArray(q.options) ? q.options : []).map((o) => ({ label: str(o?.label), description: str(o?.description) })).filter((o) => o.label),
+    }));
+    return questions.length ? { kind: 'question', tool: t.name, questions } : null;
+  }
+  const detail = str(i.command) || str(i.file_path) || str(i.url) || str(i.pattern) || str(i.description) || str(i.prompt);
+  return { kind: 'tool', tool: String(t.name || ''), detail: detail.slice(0, 2000) };
+}
+
+// 接続先で、会話ログの末尾を出す（標準入力で sh に渡す）。
+// セッションIDが分かればそのファイル、分からなければ（IssueDeck が起こしたセッション）作業フォルダの最新のもの。
+// Claude Code はフォルダごとの置き場の名前を、パスの英数字以外を "-" に置き換えて作る
+function transcriptScript({ sessionId, dir } = {}) {
+  const root = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects';
+  let find;
+  if (sessionId) {
+    if (!UUID_RE.test(sessionId)) throw new Error('セッションIDが正しくありません。');
+    find = `f=$(ls -t ${root}/*/${sessionId}.jsonl 2>/dev/null | head -n 1)`;
+  } else {
+    if (!dir || /[\x00-\x1f]/.test(dir)) throw new Error('作業フォルダが正しくありません。');
+    find = `d=$(printf '%s' ${remoteDir(dir)} | sed 's/[^A-Za-z0-9]/-/g')\nf=$(ls -t ${root}/"$d"/*.jsonl 2>/dev/null | head -n 1)`;
+  }
+  return `${find}\n[ -n "$f" ] && tail -c ${TRANSCRIPT_BYTES} "$f"\nexit 0\n`;
+}
+const TRANSCRIPT_BYTES = 512 * 1024;
+
+module.exports = { issueOf, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

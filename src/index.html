@@ -16,6 +16,7 @@
   </section>
   <section id="hosts"></section>
   <button id="add-host" class="quiet">SSH接続先を追加</button>
+  <button id="open-deck" class="quiet" title="Ctrl+Shift+D">IssueDeck を開く</button>
   <footer id="ver"><span id="ver-text"></span><button id="ver-check" class="quiet">更新を確認</button></footer>
 </aside>
 <main>
@@ -45,6 +46,19 @@
   </form>
 </main>
 
+<aside id="deck" hidden aria-label="IssueDeck">
+  <header>
+    <b>IssueDeck</b>
+    <span id="deck-url"></span>
+    <button class="quiet" id="deck-back" title="戻る">←</button>
+    <button class="quiet" id="deck-reload" title="読み直す">↻</button>
+    <button class="quiet" id="deck-ext" title="いつものブラウザで開く">ブラウザで開く</button>
+    <button class="quiet" id="deck-where" title="IssueDeck の URL を変える">場所</button>
+    <button class="quiet" id="deck-close" title="Ctrl+Shift+D">閉じる</button>
+  </header>
+  <div id="deck-body"><p id="deck-msg"></p></div>
+</aside>
+
 <dialog id="dlg-new">
   <form method="dialog">
     <h1>エージェントを追加</h1>
@@ -58,11 +72,20 @@
     </fieldset>
     <label class="field" id="row-command" hidden>実行するコマンド<input id="f-command" placeholder="aider --model sonnet" spellcheck="false"></label>
     <label class="field">動かす場所<select id="f-place"></select></label>
-    <div class="field"><label for="f-dir">作業フォルダ</label>
+    <fieldset class="choices" id="f-mode">
+      <legend>何をする</legend>
+      <label><input type="radio" name="mode" value="new" checked><span>新しく作る</span></label>
+      <label><input type="radio" name="mode" value="repo"><span>リポジトリで作業</span></label>
+      <label><input type="radio" name="mode" value="dir"><span>フォルダを指定</span></label>
+    </fieldset>
+    <label class="field" id="row-name">名前<input id="f-name" placeholder="空欄なら日時" spellcheck="false"></label>
+    <label class="field" id="row-repo" hidden>リポジトリ<input id="f-repo" list="recent-repos" placeholder="guchi-apps/agent-toban" spellcheck="false"></label>
+    <datalist id="recent-repos"></datalist>
+    <div class="field" id="row-dir" hidden><label for="f-dir">作業フォルダ</label>
       <div class="with-btn"><input id="f-dir" list="recent" spellcheck="false"><button type="button" id="f-pick">選ぶ</button></div>
       <datalist id="recent"></datalist>
     </div>
-    <label class="field">表示名<input id="f-title" placeholder="空欄ならフォルダ名"></label>
+    <p class="hint where" id="f-where"></p>
     <p class="error" id="new-error" role="alert"></p>
     <menu><button type="button" class="quiet" data-close>キャンセル</button><button class="primary" type="submit">追加</button></menu>
   </form>
@@ -76,6 +99,16 @@
     <p class="hint">接続先には tmux が必要です。鍵認証か Tailscale SSH で、パスワードなしで入れるようにしておいてください。</p>
     <p class="error" id="host-error" role="alert"></p>
     <menu><button type="button" class="quiet" data-close>キャンセル</button><button class="primary" type="submit">追加</button></menu>
+  </form>
+</dialog>
+
+<dialog id="dlg-deck">
+  <form method="dialog">
+    <h1>IssueDeck の場所</h1>
+    <label class="field">URL<input id="d-url" placeholder="https://issuedeck.example.com" spellcheck="false" required></label>
+    <p class="hint">IssueDeck を開いている URL を入れてください。最初に開いたとき、IssueDeck にログインします。ログインはこのアプリの中だけに残ります。</p>
+    <p class="error" id="deck-error" role="alert"></p>
+    <menu><button type="button" class="quiet" data-close>キャンセル</button><button class="primary" type="submit">開く</button></menu>
   </form>
 </dialog>
 

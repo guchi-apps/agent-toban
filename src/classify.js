@@ -17,6 +17,29 @@
     if (BUSY.some((r) => r.test(text))) return 'busy';
     return 'idle';
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = { classify };
-  else root.classify = classify;
+  // 画面に出ている選択肢を拾う。番号付きの並び（1. 2. …）か (y/n)。押すキーと見出しを返す
+  const ITEM = /^\s*[│|]?\s*([❯›>●]\s*)?(\d{1,2})[.)]\s+(.*?)\s*[│|]?\s*$/;
+  function choices(text) {
+    const lines = String(text || '').split('\n');
+    let start = -1;
+    for (let i = lines.length - 1; i >= 0; i--) { const m = lines[i].match(ITEM); if (m && m[2] === '1') { start = i; break; } }
+    if (start >= 0) {
+      const options = [];
+      for (let i = start; i < lines.length; i++) {
+        const m = lines[i].match(ITEM);
+        if (m && Number(m[2]) === options.length + 1 && m[3]) options.push({ key: m[2], label: m[3], current: !!m[1] });
+      }
+      let question = '';
+      for (let i = start - 1; i >= 0 && i >= start - 4; i--) {
+        const l = lines[i].replace(/^[\s│|╭╰─]+|[\s│|╮╯─]+$/g, '');
+        if (l) { question = l; break; }
+      }
+      if (options.length >= 2) return { question, options };
+    }
+    const yn = lines.map((l) => l.trim()).reverse().find((l) => /\(y\/n\)|\[y\/n\]/i.test(l));
+    if (yn) return { question: yn, options: [{ key: 'y\r', label: 'はい (y)' }, { key: 'n\r', label: 'いいえ (n)' }] };
+    return null;
+  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = { classify, choices };
+  else { root.classify = classify; root.choices = choices; }
 })(typeof window !== 'undefined' ? window : globalThis);
