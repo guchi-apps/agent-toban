@@ -26,7 +26,7 @@ while true; do printf '❯ '; IFS= read -r l || exit; case "$l" in
 fs.writeFileSync(path.join(tmp, '.bash_profile'), `export PATH="${bin}:$PATH"\n`);
 // 偽の gh: このPCと接続先のリポジトリ一覧と、Issue の見出し
 fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh
-[ "$1" = api ] && { echo '見本の見出し'; exit 0; }
+case "$2" in repos/*/issues/*) echo '見本の見出し'; exit 0;; esac
 printf 'someone/other-repo\\tfalse\\t2026-01-02T00:00:00Z\\nsomeone/my-repo\\ttrue\\t2026-01-01T00:00:00Z\\n'
 `, { mode: 0o755 });
 // 専用の sshd と、それを使うための ssh ラッパー
