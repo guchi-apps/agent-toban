@@ -22,6 +22,8 @@ let home = '', workRoot = '', sep = '/';
 const views = new Map(); // pane.id -> 画面側の実体（端末・状態）
 const remote = new Map(); // host.target -> { sessions, error, loading }
 let focused = null;
+// これより早く終わったものは自動で閉じない（コマンドが無いなどのエラー表示が消えないように）
+const QUICK_EXIT = 10000;
 
 let saveTimer;
 function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => bridge.save(state), 200); }
@@ -85,12 +87,14 @@ async function start(pane, resume) {
   v.over?.remove(); v.over = null;
   refit(v);
   setStatus(v, 'starting');
-  v.running = true; v.lastOut = Date.now(); // 起動直後の出力・入力を取りこぼさない
+  v.running = true; v.lastOut = v.startedAt = Date.now(); // 起動直後の出力・入力を取りこぼさない
   try {
     await bridge.start(pane.id, pane, { cols: v.term.cols, rows: v.term.rows, resume });
     bridge.resize(pane.id, v.term.cols, v.term.rows); // 起動中に変わったサイズを反映
     pane.started = true; save();
     learnRepo(pane);
+    // 接続先のセッションは、一覧で一度確かめてから「無くなったら閉じる」対象にする
+    if (pane.place === 'ssh' && !pane.attach && !pane.seen) setTimeout(() => refreshHost(pane.host), QUICK_EXIT + 2000);
   } catch (e) { v.running = false; stopped(v, cleanErr(e), !resume); }
 }
 
@@ -135,7 +139,11 @@ bridge.onExit((id, code) => {
   if (ssh && code === 255) msg = 'SSH接続が切れました。接続先のエージェントは動き続けています。';
   else if (code === 9009 || code === 127 || (code === 1 && /認識されていません|not recognized/.test(tailText(v)))) msg = `${AGENTS[v.pane.agent]} のコマンドが見つかりません。インストールして、アプリを開き直してください。`;
   stopped(v, msg);
-  if (ssh) refreshHost(v.pane.host);
+  // 接続先は、切れただけか終わったのかを一覧で確かめる（refreshHost が閉じる）。取得中の一覧は終了前のものかもしれない
+  if (ssh) {
+    const r = remote.get(v.pane.host);
+    if (r?.loading) r.stale = true; else refreshHost(v.pane.host);
+  } else if (code === 0 && Date.now() - v.startedAt >= QUICK_EXIT) removePane(id, false);
 });
 bridge.onFocusPane((id) => focusPane(id));
 
@@ -162,14 +170,15 @@ async function endPane(id) {
   await removePane(id);
 }
 
-async function removePane(id) {
+// grab: 次の画面に入力の焦点を移すか。自動で閉じるときは移さない（打ちかけの Enter が別のエージェントに届かないように）
+async function removePane(id, grab = true) {
   const v = views.get(id); if (!v) return;
   const local = v.pane.place !== 'ssh';
   await bridge.kill(id);
   if (!views.has(id)) return;
   v.term.dispose(); v.root.remove(); views.delete(id);
   state.panes = state.panes.filter((p) => p.id !== id);
-  if (focused === id) { focused = null; const next = orderedPanes()[0]; if (next) focusPane(next.id); }
+  if (focused === id) { focused = null; const next = orderedPanes()[0]; if (next) focusPane(next.id, grab); }
   layout(); save();
   if (!local) refreshHost(v.pane.host);
 }
@@ -424,12 +433,21 @@ function restItem({ h, s }) {
 }
 function hostRow(h) {
   const r = remote.get(h.target) || {};
-  const row = el('div', { className: 'host' }, el('span', { className: 'name', textContent: h.name, title: h.target }),
-    el('button', { className: 'quiet', textContent: '更新', onclick: () => refreshHost(h.target) }),
-    el('button', { className: 'quiet', textContent: '削除', onclick: () => removeHost(h) }));
-  const note = r.error ? el('p', { className: 'note bad', textContent: `接続できません: ${r.error}` })
-    : !r.sessions ? el('p', { className: 'note', textContent: '確認しています…' }) : '';
-  return el('div', {}, row, note);
+  const [mark, note] = r.error ? ['bad', `接続できません: ${r.error}`] : r.sessions ? ['ok', `${h.target}・接続できています`] : ['', `${h.target}・確認しています…`];
+  return el('div', { className: 'set-row host' }, el('span', { className: `led ${mark}` }),
+    el('div', { className: 't' }, el('b', { textContent: h.name, title: h.target }), el('small', { className: mark === 'bad' ? 'bad' : '', textContent: note })),
+    el('button', { type: 'button', className: 'quiet', textContent: '更新', onclick: () => refreshHost(h.target) }),
+    el('button', { type: 'button', className: 'quiet', textContent: '削除', onclick: () => removeHost(h) }));
+}
+// 一覧の描き直しのたびに作り直すとボタンの焦点が外れるので、中身が変わったときだけ描く
+let hostsKey = '';
+function drawHosts() {
+  const key = JSON.stringify(state.hosts.map((h) => { const r = remote.get(h.target); return [h.name, h.target, r?.error, !!r?.sessions]; }));
+  if (key === hostsKey) return;
+  hostsKey = key;
+  $('#hosts').replaceChildren(...state.hosts.map(hostRow));
+  const bad = state.hosts.some((h) => remote.get(h.target)?.error), label = bad ? '設定（接続できない接続先があります）' : '設定';
+  const b = $('#settings'); b.classList.toggle('bad', bad); b.title = label; b.setAttribute('aria-label', label);
 }
 let sideQueued = false;
 function renderSide() { if (!sideQueued) { sideQueued = true; requestAnimationFrame(() => { sideQueued = false; drawSide(); }); } }
@@ -440,7 +458,7 @@ function drawSide() {
     el('h2', { textContent: g.name, title: g.repo || 'リポジトリが分からないもの' }),
     el('ul', { className: 'list' }, ...g.panes.filter((p) => views.has(p.id)).map((p) => paneItem(p, g.repo)), ...g.rest.map(restItem)),
   )) : [el('p', { className: 'note', textContent: '開いているエージェントはありません' })]));
-  $('#hosts').replaceChildren(...(state.hosts.length ? [el('h2', { textContent: '接続先' }), ...state.hosts.map(hostRow)] : []));
+  drawHosts();
 
   const c = (s) => vs.filter((v) => v.status === s).length;
   const sum = $('#summary'); sum.replaceChildren();
@@ -462,10 +480,22 @@ async function refreshHost(target) {
   const res = await bridge.listRemote(target);
   if (cur.stale) { cur.loading = false; return refreshHost(target); }
   remote.set(target, res);
+  if (res.sessions) closeGone(target, res.sessions);
   for (const s of res.sessions || []) {
     for (const p of state.panes) if (p.place === 'ssh' && p.host === target && p.tmux === s.name) { setRepo(p, s.repo); setTopic(p, s.topic); }
   }
   renderSide();
+}
+// 一覧で存在を確かめたことのあるセッションが無くなり、画面も止まっていれば閉じる。
+// 一度も確かめていないもの（準備中・すぐ失敗したもの）は、メッセージを読めるように残す
+function closeGone(target, sessions) {
+  for (const v of views.values()) {
+    const p = v.pane;
+    if (p.place !== 'ssh' || p.host !== target) continue;
+    if (sessions.some((s) => s.name === p.tmux)) {
+      if (!p.seen && !p.attach && Date.now() - v.startedAt >= QUICK_EXIT) { p.seen = true; save(); }
+    } else if ((p.seen || p.attach) && v.status === 'stopped' && !v.ending) removePane(p.id, false);
+  }
 }
 async function removeHost(h) {
   if (!(await confirmBox(`「${h.name}」を一覧から削除しますか？`, '接続先で動いているエージェントには影響しません。', '削除'))) return;
@@ -881,10 +911,16 @@ function keyInTerm(e, v) {
   if (e.key === 'Enter' && e.shiftKey && !e.isComposing) { e.preventDefault(); if (v.running) bridge.write(v.pane.id, '\n'); return false; }
   return true;
 }
-function font(d) { state.fontSize = Math.min(24, Math.max(8, state.fontSize + d)); for (const v of views.values()) { v.term.options.fontSize = state.fontSize; refit(v); } save(); }
+function drawFont() { $('#font-size').textContent = state.fontSize; $('#font-sample').style.fontSize = `${state.fontSize}px`; }
+function font(d) { state.fontSize = Math.min(24, Math.max(8, state.fontSize + d)); for (const v of views.values()) { v.term.options.fontSize = state.fontSize; refit(v); } drawFont(); save(); }
 $('#font-down').onclick = () => font(-1);
 $('#font-up').onclick = () => font(1);
-$('#settings').onclick = () => $('#dlg-settings').showModal();
+function drawDeckPlace() {
+  $('#set-deck-url').textContent = state.issueDeckUrl || '未設定';
+  $('#set-deck').textContent = state.issueDeckUrl ? '変更' : '設定する';
+}
+$('#set-deck').onclick = async () => { if (await askDeckUrl()) drawDeckPlace(); };
+$('#settings').onclick = () => { drawFont(); drawDeckPlace(); $('#dlg-settings').showModal(); };
 
 /* 右一覧の幅を、境界のドラッグで変える */
 const RIGHT_MIN = 220, RIGHT_MAX = 520;
@@ -905,10 +941,12 @@ $('#resizer').addEventListener('pointerdown', (e) => {
 let version = '';
 function drawUpdate(u) {
   const text = { checking: '確認しています…', latest: '最新です', error: '更新を確認できません', downloading: `取得中 ${u.percent || 0}%`, ready: '更新の準備ができました' }[u.state];
-  $('#ver-text').textContent = text ? `${version}　${text}` : version;
+  $('#ver-name').textContent = `Agent Toban ${version}`;
+  $('#ver-text').textContent = text || '';
   $('#ver-check').hidden = ['checking', 'downloading', 'ready'].includes(u.state);
   $('#update').hidden = u.state !== 'ready';
-  $('#update').textContent = `再起動して${u.version}に更新`;
+  $('#update').title = `再起動して${u.version}に更新`;
+  $('#update').replaceChildren(el('span', { className: 'long', textContent: `再起動して${u.version}に` }), '更新');
 }
 bridge.onUpdate(drawUpdate);
 $('#ver-check').onclick = () => bridge.checkUpdate();

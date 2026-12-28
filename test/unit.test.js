@@ -23,6 +23,18 @@ test('モデルとエフォートの指定を、種類ごとのオプション�
   for (const model of ['a b', 'a;ls', '$(ls)', 'a&b', '"x', '-x', 'a\nb', '%PATH%']) assert.throws(() => cmd({ agent: 'claude', model }), /モデル名/);
   assert.throws(() => cmd({ agent: 'claude', effort: 'low;ls' }), /エフォート/);
 });
+test('一度確かめた接続先のセッションは、作り直さずにつなぐ', () => {
+  const p = { place: 'ssh', host: 'me@host', tmux: 'toban-claude-1a2b3c', agent: 'claude', dir: '~' };
+  assert.match(buildLaunch(p).args.at(-1), /new-session -A/);
+  assert.match(buildLaunch({ ...p, seen: true }).args.at(-1), /attach-session -t '=toban-claude-1a2b3c'$/);
+});
+
+test('一覧の取得は、サーバーが無ければ0件、ほかの失敗はエラーにする', { skip: process.platform === 'win32' }, () => {
+  const run = (msg) => execFileSync('sh', ['-c', `tmux() { echo '${msg}' >&2; return 1; }\n${LIST_SCRIPT}`]).toString();
+  for (const m of ['no server running on /tmp/tmux-1000/default', 'error connecting to /tmp/tmux-1000/default (No such file or directory)']) assert.deepEqual(parseSessions(run(m)), []);
+  assert.throws(() => parseSessions(run('error connecting to /tmp/tmux-1000/default (Permission denied)')), /Permission denied/);
+});
+
 test('SSH先のコマンドは引用符が入れ子でも sh として正しい', () => {
   const p = { agent: 'custom', command: `echo 'a b' "$X"`, place: 'ssh', host: 'u@h', tmux: `x y`, dir: `~/it's here` };
   const cmd = buildLaunch(p, { platform: 'win32' }).args.at(-1);

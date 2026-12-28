@@ -98,6 +98,12 @@ const cardShot = async (page, i, file) => {
   await (await row(page, i)).click();
   await page.screenshot({ path: path.join(shots, file) });
 };
+// 設定画面の「接続先」で一覧を読み直す
+const refreshHosts = async (page) => {
+  await page.click('#settings');
+  await page.locator('#hosts button', { hasText: '更新' }).click();
+  await page.click('#dlg-settings [data-close]');
+};
 // 画像をクリップボードに置く（スクリーンショットを撮った状態）
 const copyImage = (page) => page.evaluate(async () => {
   const c = Object.assign(document.createElement('canvas'), { width: 4, height: 4 });
@@ -153,7 +159,8 @@ const copyImage = (page) => page.evaluate(async () => {
     assert.doesNotMatch(await text(page, 0), /\[<2;/); console.log('ok 右クリックは端末の中へ送らない');
     await page.keyboard.press('Enter');
 
-    await page.click('#add-host'); await page.fill('#h-name', 'サブPC'); await page.fill('#h-target', target); await page.click('#dlg-host button[type=submit]');
+    await page.click('#settings'); await page.click('#add-host'); await page.fill('#h-name', 'サブPC'); await page.fill('#h-target', target); await page.click('#dlg-host button[type=submit]');
+    await page.click('#dlg-settings [data-close]');
     const remoteBtn = page.locator('#session-list button[data-tmux="sample-issue-245"]');
     await until('接続先の既存セッションが確認待ちとして出る', async () => (await remoteBtn.getAttribute('data-s')) === 'waiting');
     await remoteBtn.click();
@@ -196,7 +203,7 @@ const copyImage = (page) => page.evaluate(async () => {
     // 終了する: 確認してから、接続先のセッションごと終わらせる。キャンセルすれば何も起きない
     const gone = `toban-e2e-end-${process.pid}`;
     tm('new-session', '-d', '-s', gone, '-c', proj, `${bin}/claude`);
-    await page.locator('#hosts button', { hasText: '更新' }).click();
+    await refreshHosts(page);
     await page.locator(`#session-list button[data-tmux="${gone}"]`).click();
     await until('終了するセッションを開く', async () => (await page.locator('.pane').count()) === 4);
     const endBtn = page.locator('.pane').nth(3).locator('button', { hasText: '終了する' });
@@ -265,7 +272,7 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('リポジトリ名の見出しにまとまる', async () => (await page.locator('#session-list h2').allInnerTexts()).includes('my-repo'));
 
     // SSH 接続先でも同じ: ~/agent-work/<名前> と ~/apps/<repo>-worktrees/toban-…
-    await add(page, { place: target, mode: 'new', name: remoteName, agent: 'custom', command: 'pwd; sleep 30' });
+    await add(page, { place: target, mode: 'new', name: remoteName, agent: 'custom', command: 'pwd; sleep 600' });
     await until('接続先で新規フォルダ', async () => (await text(page, 4)).includes(`${rhome}/agent-work/${remoteName}`));
     makeRepo(`${rhome}/apps/${remoteName}`, `someone/${remoteName}`);
     await page.click('#new');
@@ -273,7 +280,7 @@ const copyImage = (page) => page.evaluate(async () => {
     await page.locator('input[value=repo] + span').click();
     await until('接続先の一覧は偽の gh のもの', async () => (await page.locator('#repo-list [role=option]', { hasText: 'other-repo' }).count()) === 1);
     await page.keyboard.press('Escape');
-    await add(page, { place: target, mode: 'repo', repo: `someone/${remoteName}`, agent: 'custom', command: 'pwd; git status -sb; sleep 30' });
+    await add(page, { place: target, mode: 'repo', repo: `someone/${remoteName}`, agent: 'custom', command: 'pwd; git status -sb; sleep 600' });
     await until('接続先で worktree', async () => new RegExp(`${rhome}/apps/${remoteName}-worktrees/toban-[0-9a-f]{8}## HEAD \\(no branch\\)`).test((await text(page, 5)).replace(/\n/g, '')));
     await page.screenshot({ path: path.join(shots, '5-new-modes.png') });
 
@@ -285,7 +292,7 @@ const copyImage = (page) => page.evaluate(async () => {
     fs.writeFileSync(log, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'q1', name: 'ExitPlanMode', input: { plan: '# Issue 246 の計画' } }] } }) + '\n');
     // 本文に番号付きの並びがあり、作業中の表示の経過秒が動き続ける画面
     tm('new-session', '-d', '-s', 'sample-issue-246', '-c', issueDir, `printf '1. 調べる\\n2. 直す\\n'; i=0; while [ $i -lt 600 ]; do i=$((i+1)); printf '\\r✻ Running PreToolUse hook… (%ds)' $i; sleep 1; done`);
-    await page.locator('#hosts button', { hasText: '更新' }).click();
+    await refreshHosts(page);
     await page.locator('#session-list button[data-tmux="sample-issue-246"]').click();
     const ip = page.locator('.pane').nth(6);
     await until('IssueDeck のペイン名', async () => (await ip.locator('.title').innerText()) === '#246 sample');
@@ -356,6 +363,40 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('枠を閉じると消える', async () => !(await deckView()).visible && await page.locator('#deck').isHidden());
     fs.appendFileSync(log, JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'ok' }] } }) + '\n');
     await until('IssueDeck で答えると確認待ちが解ける', async () => (await status(page, 6)) !== 'waiting' && (await ip.locator('.card').count()) === 0, 20000);
+
+    // 自動で閉じる: このPCは正常に終了したら閉じる
+    const count = () => page.locator('.pane').count();
+    await (await row(page, 2)).click(); // tool-a（このPCの claude）
+    await page.locator('.pane').nth(2).locator('.xterm-helper-textarea').focus();
+    await page.keyboard.type('exit'); await page.keyboard.press('Enter');
+    await until('このPCのエージェントが終了すると閉じる', async () => (await count()) === 6);
+    // 接続先: 切り離しただけなら残り、セッションが終わると閉じる
+    const auto = `toban-e2e-auto-${process.pid}`;
+    const openAuto = async () => {
+      tm('new-session', '-d', '-s', auto, '-c', proj, `${bin}/claude`);
+      await refreshHosts(page);
+      await page.locator(`#session-list button[data-tmux="${auto}"]`).click();
+      await until('接続先のセッションを開く', async () => (await count()) === 7 && /ARGS/.test(await text(page, 6)));
+    };
+    await openAuto();
+    tm('detach-client', '-s', auto);
+    await until('切り離しただけなら停止で残る', async () => (await status(page, 6)) === 'stopped');
+    await sleep(2000); assert.equal(await count(), 7);
+    await page.locator('.pane').nth(6).locator('button', { hasText: '再接続' }).click();
+    await until('つなぎ直せる', async () => (await status(page, 6)) !== 'stopped' && /ARGS/.test(await text(page, 6)));
+    tm('kill-session', '-t', `=${auto}`);
+    await until('接続先のセッションが終わると閉じる', async () => (await count()) === 6);
+    // アプリで作った画面も、一覧で確かめたあとに終われば閉じる
+    const made = () => JSON.parse(fs.readFileSync(path.join(data, 'settings.json'))).panes.find((p) => p.place === 'ssh' && p.agent === 'custom' && !p.prep);
+    await until('作ったセッションを一覧で確かめる', async () => made().seen === true, 45000);
+    const madeName = made().tmux;
+    // 閉じている間に終わったセッションは、開き直すと作り直さずに閉じる
+    await openAuto();
+    await sleep(400); await app.close();
+    tm('kill-session', '-t', `=${auto}`); tm('kill-session', '-t', `=${madeName}`);
+    ({ app, page } = await open());
+    await until('閉じている間に終わった画面は消える', async () => (await count()) === 5, 30000);
+    assert.doesNotMatch(tm('ls'), new RegExp(`${madeName}|${auto}`)); console.log('ok 終わったエージェントは立ち上がり直さない');
   } catch (e) { await page.screenshot({ path: path.join(shots, 'fail.png') }).catch(() => {}); console.error(e); process.exitCode = 1; }
   finally {
     await app.close().catch(() => {}); sshd.kill(); deckServer.close();
