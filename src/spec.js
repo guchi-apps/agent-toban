@@ -126,7 +126,8 @@ function buildLaunch(p, { platform = process.platform, resume = false } = {}) {
     const file = win ? 'ssh.exe' : 'ssh';
     if (!TMUX_RE.test(p.tmux || '')) throw new Error(`tmux のセッション名に使えない文字があります: ${p.tmux}`);
     let remote;
-    if (p.attach) {
+    // 一度存在を確かめたセッションは、つなぐだけにする（終わらせたエージェントが開き直しで立ち上がらないように）
+    if (p.attach || p.seen) {
       remote = `${TMUX} attach-session -t ${sq('=' + p.tmux)}`;
     } else {
       const cmd = agentCommand(p);
@@ -171,7 +172,13 @@ function parseRepos(out) {
 // 接続先の tmux セッション一覧と、それぞれの画面末尾を1回の ssh で取る。標準入力で sh に渡す
 const LIST_SCRIPT = `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin
 command -v tmux >/dev/null 2>&1 || { echo '@@NOTMUX'; exit 0; }
-tmux -u list-sessions -F '#{session_name}|#{session_activity}|#{session_path}' 2>/dev/null | while IFS= read -r l; do
+f='#{session_name}|#{session_activity}|#{session_path}'
+if ! s=$(tmux -u list-sessions -F "$f" 2>/dev/null); then
+# サーバーが動いていないだけなら0件。それ以外の失敗を0件にすると、開いている画面が閉じてしまう
+m=$(tmux -u list-sessions -F "$f" 2>&1 >/dev/null)
+case $m in *'no server running'*|*'no sessions'*|*'(No such file or directory)'*) s= ;; *) printf '@@ERR|%s\\n' "$m"; exit 0 ;; esac
+fi
+[ -n "$s" ] && printf '%s\\n' "$s" | while IFS= read -r l; do
 printf '@@S|%s\\n' "$l"
 p=\${l#*|}; p=\${p#*|}; printf '@@O|%s\\n' "$(git -C "$p" config --get remote.origin.url 2>/dev/null)"
 tmux -u capture-pane -p -t "=\${l%%|*}:" </dev/null 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15
@@ -207,6 +214,8 @@ function githubRepo(originUrl) {
 
 function parseSessions(out) {
   if (out.includes('@@NOTMUX')) throw new Error('接続先に tmux が入っていません。');
+  const failed = out.match(/^@@ERR\|(.*)$/m);
+  if (failed) throw new Error(`接続先のセッションを確認できません: ${failed[1]}`);
   if (!out.includes('@@END')) throw new Error('一覧の取得が途中で切れました。');
   const list = [];
   for (const line of out.split(/\r?\n/)) {
