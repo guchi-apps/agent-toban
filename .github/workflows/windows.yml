@@ -1,0 +1,44 @@
+name: Windows build
+
+# インストーラを作り、実際に入れて「使う・更新する」まで確かめる。ci.yml と release-artifacts.yml から呼ばれる
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: インストーラを作る
+        run: npm run dist
+      - name: 更新テスト用に、版番号だけ大きいインストーラを作る
+        shell: bash
+        run: |
+          npx electron-builder --win nsis --x64 --publish never -c.extraMetadata.version=99.0.0 -c.directories.output=dist-next
+          echo '{"version":"99.0.0"}' > dist-next/version.json
+      - name: 入れて・使って・更新する
+        run: npm run test:windows
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-screenshots
+          path: shots/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: |
+            dist/Agent-Toban-Setup-*.exe
+            dist/Agent-Toban-Setup-*.exe.blockmap
+            dist/latest.yml
+          if-no-files-found: error

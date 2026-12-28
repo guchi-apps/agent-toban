@@ -6,16 +6,18 @@ const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
 const { buildLaunch, sshError, sshArgs, parseSessions, LIST_SCRIPT } = require('./spec');
+const { createUpdater } = require('./updater');
 
 if (process.env.AGENT_TOBAN_DATA) app.setPath('userData', process.env.AGENT_TOBAN_DATA);
 if (!app.requestSingleInstanceLock()) app.quit();
-app.setAppUserModelId(process.execPath); // インストーラを使わない構成で通知を出すための指定
+app.setAppUserModelId(app.isPackaged ? 'com.gucchii.agenttoban' : process.execPath); // インストーラが作るショートカットのIDと揃える（通知に必要）
 Menu.setApplicationMenu(null);
 
 const storeFile = () => path.join(app.getPath('userData'), 'settings.json');
 const legacyFile = () => path.join(app.getPath('appData'), 'Agent Deck', 'deck.json'); // 旧名のころの設定
 const ptys = new Map(); // id -> { proc, local }
 let win = null;
+let updating = false; // 更新のための終了では確認を出さない（画面側で確認済み）
 
 function loadStore() {
   try { return JSON.parse(fs.readFileSync(storeFile(), 'utf8')); }
@@ -57,7 +59,7 @@ function createWindow() {
   win.on('focus', () => win.flashFrame(false));
   win.on('close', (e) => {
     const n = [...ptys.values()].filter((p) => p.local).length;
-    if (!n || process.env.AGENT_TOBAN_NO_CONFIRM) return;
+    if (!n || updating || process.env.AGENT_TOBAN_NO_CONFIRM) return;
     const r = dialog.showMessageBoxSync(win, {
       type: 'question', buttons: ['終了する', 'キャンセル'], defaultId: 1, cancelId: 1, title: 'Agent Toban',
       message: `このPCで動いているエージェントが ${n} 件あります。終了しますか？`,
@@ -73,10 +75,11 @@ function createWindow() {
 }
 
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
-app.whenReady().then(createWindow);
+let updater;
+app.whenReady().then(() => { createWindow(); updater = createUpdater(send); });
 app.on('window-all-closed', () => app.quit());
 
-ipcMain.handle('store:load', () => ({ data: loadStore(), home: os.homedir(), windows: process.platform === 'win32' }));
+ipcMain.handle('store:load', () => ({ data: loadStore(), home: os.homedir(), version: app.getVersion(), update: updater.status() }));
 ipcMain.handle('store:save', (_e, data) => saveStore(data));
 
 ipcMain.handle('pty:start', (_e, id, pane, { cols, rows, resume }) => {
@@ -117,6 +120,9 @@ ipcMain.handle('remote:list', (_e, host) => new Promise((resolve) => {
   child.stdin.on('error', () => {}); // 接続失敗時の EPIPE。原因は上の stderr で伝える
   child.stdin.end(LIST_SCRIPT);
 }));
+
+ipcMain.on('update:check', () => updater.check());
+ipcMain.handle('update:install', () => { updating = updater.install(); return updating; });
 
 ipcMain.handle('dialog:dir', async (_e, current) => {
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], defaultPath: current || os.homedir() });

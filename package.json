@@ -7,18 +7,66 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
+    "dev": "node scripts/preview.js",
+    "shot": "node scripts/shot.js",
     "test": "node --test test/unit.test.js",
     "test:app": "xvfb-run -a node test/app.e2e.js",
-    "pack": "node scripts/pack.js"
+    "test:windows": "node test/windows.e2e.js",
+    "dist": "electron-builder --win nsis --x64 --publish never"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",
     "@xterm/addon-unicode11": "0.9.0",
     "@xterm/addon-web-links": "0.12.0",
     "@xterm/xterm": "6.0.0",
+    "electron-updater": "6.8.11",
     "node-pty": "1.1.0"
   },
   "devDependencies": {
-    "electron": "45.8.2"
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "playwright": "1.63.0"
+  },
+  "author": "guchi-apps",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/guchi-apps/agent-toban.git"
+  },
+  "build": {
+    "appId": "com.gucchii.agenttoban",
+    "productName": "Agent Toban",
+    "asar": false,
+    "npmRebuild": false,
+    "electronLanguages": [
+      "ja",
+      "en-US"
+    ],
+    "files": [
+      "src/**",
+      "assets/icon.*",
+      "!**/*.{pdb,map}",
+      "!node_modules/node-pty/{src,deps,third_party,scripts,build,typings}/**",
+      "!node_modules/node-pty/prebuilds/{darwin,win32-arm64}*/**",
+      "!node_modules/@xterm/*/src/**"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "include": "installer/installer.nsh",
+      "artifactName": "Agent-Toban-Setup-${version}.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "guchi-apps",
+        "repo": "agent-toban"
+      }
+    ]
   }
 }
