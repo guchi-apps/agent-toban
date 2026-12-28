@@ -124,6 +124,9 @@ test('IssueDeck のセッションを見分ける', () => {
   assert.equal(issueOf('aide-issue-245', 'https://gitlab.com/a/b.git'), null);
   const list = parseSessions('@@S|aide-issue-3|10|/w/aide-worktrees/issue-3\n@@O|https://github.com/g/aide\nline\n@@S|x|11|/z\n@@O|\n@@END\n');
   assert.deepEqual(list.map((s) => [s.name, s.issue, s.tail]), [['aide-issue-3', { repo: 'g/aide', number: 3 }, ['line']], ['x', undefined, []]]);
+  assert.deepEqual(list.map((s) => s.repo), ['g/aide', undefined]);
+  // IssueDeck 以外のセッションも、GitHub の origin があればリポジトリが分かる
+  assert.equal(parseSessions('@@S|x|1|/z\n@@O|git@github.com:a/b.git\n@@END\n')[0].repo, 'a/b');
 });
 test('接続先の一覧と会話ログのスクリプトは sh として動く', () => {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-'));
