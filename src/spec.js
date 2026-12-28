@@ -159,7 +159,8 @@ function sshError(stderr) {
   return (stderr || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^Warning: Permanently added/.test(l)).slice(-4).join('\n');
 }
 
-// Claude Code の会話ログ（jsonl の末尾）から、まだ結果の返っていない最後のツール呼び出しを取り出す。
+// Claude Code の会話ログ（jsonl の末尾）から、まだ結果の返っていないツール呼び出しを取り出す。
+// 2件以上あると端末がどれを確認しているか分からないので、内容は返さない（waits は計画・質問が混じるか）。
 // 形式は非公開なので、読めない行や想定外の形は黙って飛ばす（カードが出ないだけで端末では答えられる）
 function pendingFromTranscript(text) {
   const done = new Set(), calls = [];
@@ -172,7 +173,9 @@ function pendingFromTranscript(text) {
       else if (o.type === 'assistant' && b?.type === 'tool_use' && b.id) calls.push(b);
     }
   }
-  const t = calls.reverse().find((b) => !done.has(b.id));
+  const open = calls.filter((b) => !done.has(b.id));
+  if (open.length > 1) return { kind: 'multiple', waits: open.some((b) => b.name === 'ExitPlanMode' || b.name === 'AskUserQuestion') };
+  const t = open[0];
   if (!t) return null;
   const i = t.input && typeof t.input === 'object' ? t.input : {};
   const str = (v) => (typeof v === 'string' ? v : '');

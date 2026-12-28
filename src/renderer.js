@@ -229,40 +229,50 @@ function tick() {
 // 選択肢を画面から取るのは、いま端末が受け付けている入力とずれないようにするため
 const KIND = { plan: '計画の確認', question: '質問', tool: '許可の確認' };
 const issueUrl = (i) => (deckRoot() ? `${deckRoot()}/issues/${i.repo}/${i.number}` : '');
-const issueWaiting = (v) => !!v.pane.issue && ['plan', 'question'].includes(v.info?.kind);
+const issueWaiting = (v) => !!v.pane.issue && (['plan', 'question'].includes(v.info?.kind) || !!v.info?.waits);
 function pollIssue(v, now) {
   if (v.fetching || now - (v.polledAt || 0) < 10000) return;
   v.fetching = true; v.polledAt = now;
-  bridge.pending(v.pane).then((info) => { v.info = info; }, () => { v.info = null; })
-    .finally(() => { v.fetching = false; v.cardKey = ''; });
+  const screen = v.screen;
+  bridge.pending(v.pane).catch(() => null).then((info) => {
+    v.fetching = false;
+    // 読んでいる間に画面の確認が変わったら、古い内容は捨てて読み直す
+    if (v.screen !== screen) { v.polledAt = 0; return; }
+    if (JSON.stringify(info) !== JSON.stringify(v.info)) { v.info = info; v.cardKey = ''; }
+  });
 }
 function dropCard(v) {
   v.cardOff = false;
+  v.screen = undefined;
+  if (!v.pane.issue) { v.info = undefined; v.polledAt = 0; } // IssueDeck のセッションは pollIssue が持ち続ける
   if (!v.card) return;
   v.card.remove(); v.card = null; v.cardKey = '';
-  if (!v.pane.issue) v.info = undefined; // IssueDeck のセッションは pollIssue が持ち続ける
 }
 function updateCard(v) {
   if (v.cardOff) return;
-  const c = choices(tailText(v, 40));
+  const text = tailText(v, 40), c = choices(text);
+  // 選択肢が同じでも確認の本文が変われば別の確認。カーソルの移動は無視する
+  const screen = c ? text.replace(/^[\s│|]*[❯›>●]?\s*(?=\d)/gm, '') : '';
+  if (screen !== v.screen) {
+    v.screen = screen;
+    if (screen) { v.info = undefined; v.polledAt = 0; v.cardKey = ''; }
+  }
+  // 画面が同じでも会話ログの呼び出しは変わりうるので、確認待ちの間は読み直し続ける
+  if (v.pane.issue || (v.pane.agent === 'claude' && !v.pane.attach)) pollIssue(v, Date.now());
   const key = JSON.stringify(c);
   if (key === v.cardKey) return;
   v.cardKey = key;
-  if (v.pane.agent === 'claude' && !v.pane.attach && !v.pane.issue && !v.fetching) {
-    v.fetching = true;
-    bridge.pending(v.pane).then((info) => { v.info = info; }, () => { v.info = null; })
-      .finally(() => { v.fetching = false; if (v.status === 'waiting' && !v.cardOff) drawCard(v, choices(tailText(v, 40))); });
-  }
   drawCard(v, c);
 }
 function drawCard(v, c) {
   const info = v.info;
   if (!c && !info) { v.card?.remove(); v.card = null; return; }
   const head = el('div', { className: 'card-head' },
-    el('b', { textContent: info ? (info.kind === 'tool' ? `${info.tool} の許可` : KIND[info.kind]) : '確認待ち' }),
+    el('b', { textContent: (info?.kind === 'tool' ? `${info.tool} の許可` : KIND[info?.kind]) || '確認待ち' }),
     el('span', { className: 'q', textContent: c?.question || '' }),
     el('button', { className: 'quiet', textContent: '隠す', title: 'カードを隠す（次に確認を待つまで出しません）', onclick: () => { v.cardOff = true; v.card?.remove(); v.card = null; v.term.focus(); } }));
   const body = [];
+  if (info?.kind === 'multiple') body.push(el('div', { className: 'card-body', textContent: '端末で内容を確認してください。' }));
   if (info?.kind === 'plan') body.push(el('div', { className: 'card-body plan', textContent: info.plan }));
   if (info?.kind === 'tool' && info.detail) body.push(el('div', { className: 'card-body mono', textContent: info.detail }));
   if (info?.kind === 'question') {
