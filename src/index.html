@@ -17,10 +17,12 @@
   <section id="hosts"></section>
   <button id="add-host" class="quiet">SSH接続先を追加</button>
   <button id="open-deck" class="quiet" title="Ctrl+Shift+D">IssueDeck を開く</button>
+  <footer id="ver"><span id="ver-text"></span><button id="ver-check" class="quiet">更新を確認</button></footer>
 </aside>
 <main>
   <header id="bar">
     <p id="summary" role="status"></p>
+    <button id="update" class="primary" hidden></button>
     <div class="seg" id="cols" role="group" aria-label="列数">
       <button data-c="0">自動</button><button data-c="1">1列</button><button data-c="2">2列</button><button data-c="3">3列</button><button data-c="4">4列</button>
     </div>
@@ -51,6 +53,7 @@
     <button class="quiet" id="deck-back" title="戻る">←</button>
     <button class="quiet" id="deck-reload" title="読み直す">↻</button>
     <button class="quiet" id="deck-ext" title="いつものブラウザで開く">ブラウザで開く</button>
+    <button class="quiet" id="deck-where" title="IssueDeck の URL を変える">場所</button>
     <button class="quiet" id="deck-close" title="Ctrl+Shift+D">閉じる</button>
   </header>
   <div id="deck-body"><p id="deck-msg"></p></div>
@@ -96,6 +99,16 @@
     <p class="hint">接続先には tmux が必要です。鍵認証か Tailscale SSH で、パスワードなしで入れるようにしておいてください。</p>
     <p class="error" id="host-error" role="alert"></p>
     <menu><button type="button" class="quiet" data-close>キャンセル</button><button class="primary" type="submit">追加</button></menu>
+  </form>
+</dialog>
+
+<dialog id="dlg-deck">
+  <form method="dialog">
+    <h1>IssueDeck の場所</h1>
+    <label class="field">URL<input id="d-url" placeholder="https://issuedeck.example.com" spellcheck="false" required></label>
+    <p class="hint">IssueDeck を開いている URL を入れてください。最初に開いたとき、IssueDeck にログインします。ログインはこのアプリの中だけに残ります。</p>
+    <p class="error" id="deck-error" role="alert"></p>
+    <menu><button type="button" class="quiet" data-close>キャンセル</button><button class="primary" type="submit">開く</button></menu>
   </form>
 </dialog>
 

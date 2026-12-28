@@ -1,0 +1,56 @@
+'use strict';
+// ブラウザで見た目を確認するための偽の bridge。実際のプロセスは起動しない。
+// ?empty を付けると、何も開いていない画面になる
+(() => {
+  const empty = new URLSearchParams(location.search).has('empty');
+  let onData = () => {}, onExit = () => {}, onUpdate = () => {};
+  const d = '\x1b[2m', r = '\x1b[0m', c = '\x1b[36m', g = '\x1b[32m', b = '\x1b[1m';
+  const intro = `${b}Claude Code${r} ${d}（見本）${r}\r\n\r\n`;
+  const pane = (id, title, agent, place, dir, more) => ({ id, title, agent, place: place ? 'ssh' : 'local', host: place, dir, tmux: id, sessionId: id, ...more });
+  const panes = [
+    pane('wait', '予約サイト #12', 'claude', 'me@subpc', '~/apps/booking'),
+    pane('plan', '#56 blog', 'shell', 'me@subpc', '~/apps/blog-worktrees/issue-56', { attach: true, issue: { repo: 'example/blog', number: 56 } }),
+    pane('busy', '社内ツール #34', 'claude', 'me@subpc', '~/apps/tools'),
+    pane('done', '家計簿の集計', 'codex', '', 'D:\\work\\kakeibo'),
+    pane('idle', 'メモの整理', 'gemini', '', 'D:\\work\\memo'),
+    pane('stop', '画像の一括変換', 'custom', '', 'D:\\work\\images'),
+  ];
+  const script = {
+    wait: () => onData('wait', `${intro}> 予定の並び順を直して\r\n\r\n${g}●${r} 並び替えの処理を修正しました。テストを実行します。\r\n\r\n${c}Bash command${r}\r\n  pnpm test src/lib/sort.test.ts\r\n\r\nDo you want to proceed?\r\n${c}❯ 1. Yes${r}\r\n  2. No\r\n`),
+    plan: () => onData('plan', `${intro}> #56 を計画から進めて\r\n\r\n${g}●${r} 計画をまとめました。\r\n\r\n${d}Running PreToolUse hook…${r}\r\n`),
+    busy: () => {
+      let t = 41;
+      onData('busy', `${intro}> 一覧の余白を詰めて\r\n\r\n${g}●${r} 対象の部品を読んでいます\r\n  ${d}src/components/list.tsx${r}\r\n\r\n`);
+      const draw = () => onData('busy', `\r\x1b[K${c}✻ Pondering… (${t++}s · ↓ 2.4k tokens · esc to interrupt)${r}`);
+      draw(); setInterval(draw, 1000);
+    },
+    done: () => {
+      onData('done', `> 12月分を集計して\r\n\r\n• Working (8s • esc to interrupt)`);
+      setTimeout(() => onData('done', `\r\x1b[K• 12月分を集計し、summary.csv に保存しました。\r\n\r\n  食費      48,210円\r\n  光熱費    17,935円\r\n\r\n› `), 2000);
+    },
+    idle: () => onData('idle', `${b}Gemini${r} ${d}（見本）${r}\r\n\r\n何をしますか？\r\n> `),
+    stop: () => { onData('stop', '120 / 340 件を変換しました\r\nエラー: 空き容量が足りません\r\n'); setTimeout(() => onExit('stop', 1), 300); },
+  };
+  // 確認待ちのカードに出す中身（会話ログから読んだ体）
+  const pending = {
+    wait: { kind: 'tool', tool: 'Bash', detail: 'pnpm test src/lib/sort.test.ts' },
+    plan: { kind: 'plan', tool: 'ExitPlanMode', plan: '# 記事一覧のページ送り\n\n1. 一覧の取得を20件ずつに分ける\n2. 「もっと見る」ボタンを付ける\n3. 既存のテストに件数の確認を足す\n\n懸念: 下書きの記事を数えないようにする' },
+  };
+  const tail = { ask: ['Do you want to proceed?', '❯ 1. Yes'], run: ['✻ Pondering… (12s · ↓ 1k tokens)'], none: ['> '] };
+  window.bridge = {
+    load: async () => ({
+      home: 'C:\\Users\\me', workRoot: 'C:\\Users\\me\\agent-work', sep: '\\', version: '1.2.3', update: { state: empty ? 'latest' : 'ready', version: '1.3.0' },
+      data: { hosts: [{ name: 'サブPC', target: 'me@subpc' }, { name: 'Mac mini', target: 'me@macmini' }], panes: empty ? [] : panes, columns: 0, fontSize: 13, recent: [{ place: 'local', dir: 'D:\\work\\kakeibo' }], recentRepos: ['example/blog'], issueDeckUrl: 'https://issuedeck.example.com' },
+    }),
+    save: async () => {}, resize() {}, copy() {}, notify() {}, onFocusPane() {}, checkUpdate: () => onUpdate({ state: 'latest' }), installUpdate: async () => true,
+    start: async (id) => { setTimeout(() => (script[id] || (() => onData(id, `${intro}> `)))(), 50); },
+    write: (id, s) => onData(id, s.replace(/\r/g, '\r\n> ')),
+    kill: async () => {}, pickDir: async () => 'D:\\work\\sample',
+    pending: async (p) => pending[p.id] || null,
+    deckOpen: async () => {}, deckLayout() {}, deckNav() {}, onDeckUrl() {}, onDeckError() {},
+    listRemote: async (h) => (h === 'me@macmini' ? { error: 'connect to host macmini port 22: Connection timed out' } : { sessions: [
+      { name: 'busy', path: '~/apps/tools', tail: tail.run }, { name: 'wait', path: '~/apps/booking', tail: tail.ask },
+      { name: 'blog-issue-56', path: '~/apps/blog-worktrees/issue-56', tail: tail.ask, issue: { repo: 'example/blog', number: 56 } }, { name: 'shop-issue-78', path: '~/apps/shop', tail: tail.run }, { name: 'docs-issue-90', path: '~/apps/docs', tail: tail.none }] }),
+    onData: (f) => { onData = f; }, onExit: (f) => { onExit = f; }, onUpdate: (f) => { onUpdate = f; },
+  };
+})();

@@ -3,16 +3,17 @@
 複数の AI エージェント（Claude Code / Codex / Gemini / 任意のコマンド）を1つの画面に並べて動かす Windows デスクトップアプリ。
 このPCのエージェントと、SSH 接続先の tmux で動いているエージェントを同じ画面で扱う。
 
-## 入れ方・更新（Windows の PowerShell）
+## 入れ方
 
-[Releases](https://github.com/guchi-apps/agent-toban/releases/latest) から `agent-toban.zip` をダウンロードして展開し、展開したフォルダで `install.ps1` を実行する。Windows 10 (1809) 以降が必要。Electron 本体は公式の GitHub Releases から取得し、SHA-256 を照合する。
+[Releases](https://github.com/guchi-apps/agent-toban/releases/latest) から `Agent-Toban-Setup-<版>.exe` をダウンロードして実行する。管理者権限は不要。Windows 10 (1809) 以降。
 
-```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1 -SshHost user@100.64.0.1 -SshName サブPC
-```
+署名していないため、初回は「WindowsによってPCが保護されました」と出ることがある（「詳細情報」→「実行」）。
 
-- 本体: `%LOCALAPPDATA%\Programs\AgentToban`
-- 設定: `%APPDATA%\Agent Toban\settings.json`（SSH 接続先の登録は設定ファイルが無い初回だけ）
+## 更新
+
+起動時と4時間おきに新しい版を確認し、裏でダウンロードする。準備ができると画面上部に「再起動して◯◯に更新」が出るので、都合のよいときに押す。押すまでは何も変わらない。左下の「更新を確認」ですぐに確認もできる。
+
+設定は `%APPDATA%\Agent Toban\settings.json` にあり、更新しても残る。
 
 ## エージェントを追加するとき
 
@@ -45,7 +46,7 @@ SSH 接続先の一覧で、tmux 名が `<repo>-issue-<番号>` のセッショ�
 - 答えるのは IssueDeck の画面。「IssueDeck で答える」で、右の枠に `<IssueDeck>/issues/<owner>/<repo>/<番号>` を開く。IssueDeck の回答の受け口はログインした本人だけが使えるもので、Toban から代わりに送ることはしない
 - 右の枠はサイドバーの「IssueDeck を開く」（Ctrl+Shift+D）でも開ける。ログインは Toban 専用の保存領域に残るので、初回だけ IssueDeck にログインする。新しいウィンドウを開くリンクはいつものブラウザで開く
 - IssueDeck で「端末で答える」を選ぶと端末に選択肢が出て、いつものボタンで答えられる
-- IssueDeck の場所は設定ファイルの `issueDeckUrl`（既定 `https://issuedeck.gucchii.com`）
+- IssueDeck の URL は初めて開くときに聞く（枠の「場所」で変えられる。設定ファイルの `issueDeckUrl`）
 
 ## キー操作
 
@@ -68,9 +69,14 @@ SSH 接続先の一覧で、tmux 名が `<repo>-issue-<番号>` のセッショ�
 
 ```bash
 npm install
+npm start         # アプリを起動
+npm run dev       # 見た目の確認ページ（ブラウザ。見本データで動く）
+npm run shot      # 確認ページの画像を shots/ に保存
 npm test          # 単体テスト
-npm run test:app  # 実アプリ + sshd + tmux の通しテスト（Linux・root。Playwright, xvfb, sshd が必要）
-npm run pack      # dist/agent-toban.zip を作る
+npm run test:app  # 実アプリ + sshd + tmux の通しテスト（Linux。xvfb が必要）
+npm run dist      # Windows 用インストーラを作る（Windows 上で）
 ```
+
+`main` へのマージで、Windows 上のテストを通したインストーラが Releases に公開される。
 
 「確認待ち / 作業中」と、カードの選択肢は画面の文字から推定している。CLI の表示が変わって判定が外れたら `src/classify.js` を直す。会話ログの読み方は `src/spec.js` の `pendingFromTranscript`（非公開の形式なので、読めなければカードに本文が出ないだけ）。

@@ -1,2 +1,6 @@
 node_modules/
 dist/
+dist-next/
+shots/
+/.shared-context/
+/.shared-prompts/

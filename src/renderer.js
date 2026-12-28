@@ -10,7 +10,7 @@ const THEME = {
   brightBlack: '#6f868f', brightRed: '#f39a8b', brightGreen: '#a0dbb1', brightYellow: '#f5d385', brightBlue: '#9bc3ee', brightMagenta: '#dab7ea', brightCyan: '#8dd0e0', brightWhite: '#ffffff',
 };
 
-let state = { hosts: [], panes: [], columns: 0, fontSize: 13, recent: [], recentRepos: [], lastNew: {}, issueDeckUrl: 'https://issuedeck.gucchii.com' };
+let state = { hosts: [], panes: [], columns: 0, fontSize: 13, recent: [], recentRepos: [], lastNew: {}, issueDeckUrl: '' };
 let home = '', workRoot = '', sep = '/';
 const views = new Map(); // pane.id -> 画面側の実体（端末・状態）
 const remote = new Map(); // host.target -> { sessions, error, loading }
@@ -228,7 +228,7 @@ function tick() {
 // 何を待っているかは会話ログ（Claude Code のみ）から、押せる選択肢は画面から取る。
 // 選択肢を画面から取るのは、いま端末が受け付けている入力とずれないようにするため
 const KIND = { plan: '計画の確認', question: '質問', tool: '許可の確認' };
-const issueUrl = (i) => `${String(state.issueDeckUrl || '').replace(/\/+$/, '')}/issues/${i.repo}/${i.number}`;
+const issueUrl = (i) => (deckRoot() ? `${deckRoot()}/issues/${i.repo}/${i.number}` : '');
 const issueWaiting = (v) => !!v.pane.issue && ['plan', 'question'].includes(v.info?.kind);
 function pollIssue(v, now) {
   if (v.fetching || now - (v.polledAt || 0) < 10000) return;
@@ -275,7 +275,7 @@ function drawCard(v, c) {
   const issue = v.pane.issue;
   if (issue) {
     const url = issueUrl(issue);
-    acts.append(el('button', { className: c ? '' : 'primary', textContent: 'IssueDeck で答える', title: url, onclick: () => openDeck(url) }));
+    acts.append(el('button', { className: c ? '' : 'primary', textContent: 'IssueDeck で答える', title: url, onclick: () => openDeck(issue) }));
   }
   if (c && !multi) {
     for (const o of c.options) {
@@ -477,12 +477,29 @@ function deckLayout() {
   const r = $('#deck-body').getBoundingClientRect();
   bridge.deckLayout(shown ? { x: r.left, y: r.top, width: r.width, height: r.height } : null);
 }
-async function openDeck(url) {
+// issue を渡すとその Issue を開く。IssueDeck の場所が未設定なら先に聞く
+async function openDeck(issue) {
+  if (!deckRoot() && !(await askDeckUrl())) return;
   $('#deck-msg').textContent = '';
   $('#deck').hidden = false; document.body.classList.add('deck-open');
-  try { await bridge.deckOpen(url || deckRoot()); } catch (e) { $('#deck-msg').textContent = cleanErr(e); }
+  try { await bridge.deckOpen(issue ? issueUrl(issue) : deckRoot()); } catch (e) { $('#deck-msg').textContent = cleanErr(e); }
   requestAnimationFrame(deckLayout);
 }
+function askDeckUrl() {
+  const d = $('#dlg-deck');
+  $('#d-url').value = state.issueDeckUrl || ''; $('#deck-error').textContent = '';
+  d.returnValue = ''; d.showModal();
+  return new Promise((r) => { d.onclose = () => r(d.returnValue === 'ok'); });
+}
+$('#dlg-deck form').onsubmit = (e) => {
+  e.preventDefault();
+  let u;
+  try { u = new URL($('#d-url').value.trim()); } catch { u = null; }
+  if (!u || !/^https?:$/.test(u.protocol)) { $('#deck-error').textContent = '「https://」から始まる URL を入力してください。'; return; }
+  state.issueDeckUrl = u.origin + u.pathname.replace(/\/+$/, ''); save();
+  for (const v of views.values()) v.cardKey = ''; // カードのリンクを描き直す
+  $('#dlg-deck').close('ok');
+};
 function closeDeck() {
   $('#deck').hidden = true; document.body.classList.remove('deck-open'); deckLayout();
   // 答えてから閉じたなら、待ちが解けたかをすぐ確かめる
@@ -500,6 +517,7 @@ $('#deck-close').onclick = closeDeck;
 $('#deck-back').onclick = () => bridge.deckNav('back');
 $('#deck-reload').onclick = () => { $('#deck-msg').textContent = ''; deckLayout(); bridge.deckNav('reload'); };
 $('#deck-ext').onclick = () => bridge.deckNav('external');
+$('#deck-where').onclick = async () => { if (await askDeckUrl()) openDeck(); };
 
 /* ---------- キー操作・表示設定 ---------- */
 function shortcut(e) {
@@ -531,9 +549,27 @@ function font(d) { state.fontSize = Math.min(24, Math.max(8, state.fontSize + d)
 $('#font-down').onclick = () => font(-1);
 $('#font-up').onclick = () => font(1);
 
+/* ---------- 更新 ---------- */
+let version = '';
+function drawUpdate(u) {
+  const text = { checking: '確認しています…', latest: '最新です', error: '更新を確認できません', downloading: `取得中 ${u.percent || 0}%`, ready: '更新の準備ができました' }[u.state];
+  $('#ver-text').textContent = text ? `${version}　${text}` : version;
+  $('#ver-check').hidden = ['checking', 'downloading', 'ready'].includes(u.state);
+  $('#update').hidden = u.state !== 'ready';
+  $('#update').textContent = `再起動して${u.version}に更新`;
+}
+bridge.onUpdate(drawUpdate);
+$('#ver-check').onclick = () => bridge.checkUpdate();
+$('#update').onclick = async () => {
+  const n = [...views.values()].filter((v) => v.running && v.pane.place !== 'ssh').length;
+  if (n && !(await confirmBox('再起動して更新しますか？', `このPCで動いているエージェント ${n}件は、作業中でも止まります。SSH接続先のエージェントは動き続けます。`, '再起動して更新'))) return;
+  await bridge.save(state);
+  bridge.installUpdate();
+};
+
 /* ---------- 起動 ---------- */
 (async () => {
-  const r = await bridge.load(); ({ home, workRoot, sep } = r);
+  const r = await bridge.load(); ({ home, workRoot, sep } = r); version = r.version; drawUpdate(r.update);
   if (r.data) state = { ...state, ...r.data };
   for (const p of state.panes) mount(p);
   layout();
