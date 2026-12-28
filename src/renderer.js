@@ -5,16 +5,16 @@ const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.crea
 const AGENTS = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini', shell: 'ターミナル', custom: 'その他' };
 const STATUS = { starting: '起動中', busy: '作業中', waiting: '確認待ち', done: '完了', idle: '待機中', stopped: '停止' };
 const THEME = {
-  background: '#101a1e', foreground: '#dbe5e8', cursor: '#f0b440', cursorAccent: '#101a1e', selectionBackground: '#3d5b68',
-  black: '#22333a', red: '#e87d6c', green: '#82c896', yellow: '#e6bd62', blue: '#76a9e0', magenta: '#c69adb', cyan: '#62b6cb', white: '#cdd9dc',
-  brightBlack: '#6f868f', brightRed: '#f39a8b', brightGreen: '#a0dbb1', brightYellow: '#f5d385', brightBlue: '#9bc3ee', brightMagenta: '#dab7ea', brightCyan: '#8dd0e0', brightWhite: '#ffffff',
+  background: '#0c0f14', foreground: '#d7dde6', cursor: '#d7dde6', cursorAccent: '#0c0f14', selectionBackground: '#2b3550',
+  black: '#1b2029', red: '#f0897b', green: '#6fd39a', yellow: '#e6bd62', blue: '#8fa6ff', magenta: '#c69adb', cyan: '#6cc3d6', white: '#cdd9dc',
+  brightBlack: '#6f868f', brightRed: '#f6a99b', brightGreen: '#9fe3bb', brightYellow: '#f5d385', brightBlue: '#aab9ff', brightMagenta: '#dab7ea', brightCyan: '#95d6e4', brightWhite: '#ffffff',
 };
 
-let state = { hosts: [], panes: [], columns: 0, fontSize: 13, recent: [], recentRepos: [], lastNew: {}, issueDeckUrl: '' };
+let state = { hosts: [], panes: [], columns: 0, fontSize: 13, recent: [], recentRepos: [], lastNew: {}, issueDeckUrl: '', rightWidth: 0 };
 let home = '', workRoot = '', sep = '/';
 const views = new Map(); // pane.id -> 画面側の実体（端末・状態）
 const remote = new Map(); // host.target -> { sessions, error, loading }
-let focused = null, maxed = null;
+let focused = null;
 
 let saveTimer;
 function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => bridge.save(state), 200); }
@@ -38,17 +38,16 @@ function mount(pane) {
 
   const title = el('span', { className: 'title', textContent: pane.title, title: 'ダブルクリックで名前を変更' });
   const st = el('span', { className: 'st' });
-  const maxBtn = el('button', { textContent: '拡大', title: 'Ctrl+Shift+M', onclick: () => toggleMax(pane.id) });
   const closeBtn = el('button', { textContent: '閉じる', onclick: () => closePane(pane.id) });
-  const head = el('header', { draggable: true }, el('span', { className: 'lamp' }), title,
-    el('span', { className: 'where', textContent: placeText(pane), title: placeText(pane) }), st, maxBtn, closeBtn);
+  const head = el('header', {}, el('span', { className: 'lamp' }), title,
+    el('span', { className: 'where', textContent: placeText(pane), title: placeText(pane) }), st, closeBtn);
   const box = el('div', { className: 'term' });
   const root = el('section', { className: 'pane' }, head, box);
   root.setAttribute('aria-label', pane.title);
   $('#grid').append(root);
   term.open(box);
 
-  const v = { pane, term, fit, root, box, st, title, maxBtn, card: null, status: 'starting', running: false, lastOut: 0, quietSince: 0, over: null };
+  const v = { pane, term, fit, root, box, st, title, card: null, status: 'starting', running: false, lastOut: 0, quietSince: 0, over: null };
   views.set(pane.id, v);
 
   term.onData((d) => { if (v.running) bridge.write(pane.id, d); });
@@ -57,8 +56,6 @@ function mount(pane) {
   term.textarea.addEventListener('focus', () => focusPane(pane.id, false));
   term.attachCustomKeyEventHandler((e) => keyInTerm(e, v));
   title.ondblclick = () => rename(v);
-  head.ondblclick = (e) => { if (e.target !== title && !e.target.closest('button, input')) toggleMax(pane.id); };
-  dragSetup(v, head);
   let t;
   new ResizeObserver(() => { clearTimeout(t); t = setTimeout(() => refit(v), 60); }).observe(box);
   setStatus(v, 'starting');
@@ -115,7 +112,6 @@ async function closePane(id) {
   await bridge.kill(id);
   v.term.dispose(); v.root.remove(); views.delete(id);
   state.panes = state.panes.filter((p) => p.id !== id);
-  if (maxed === id) maxed = null;
   if (focused === id) { focused = null; if (state.panes[0]) focusPane(state.panes[0].id); }
   layout(); save();
   if (!local) refreshHost(v.pane.host);
@@ -134,48 +130,20 @@ function rename(v) {
   v.title.replaceWith(input); input.focus(); input.select();
 }
 
-let dragId = null;
-function dragSetup(v, head) {
-  head.ondragstart = (e) => { dragId = v.pane.id; e.dataTransfer.effectAllowed = 'move'; v.root.classList.add('dragging'); };
-  head.ondragend = () => { dragId = null; document.querySelectorAll('.dragging, .drop').forEach((n) => n.classList.remove('dragging', 'drop')); };
-  v.root.ondragover = (e) => { if (dragId && dragId !== v.pane.id) { e.preventDefault(); v.root.classList.add('drop'); } };
-  v.root.ondragleave = () => v.root.classList.remove('drop');
-  v.root.ondrop = (e) => {
-    if (!dragId) return;
-    e.preventDefault();
-    const a = state.panes.findIndex((p) => p.id === dragId), b = state.panes.findIndex((p) => p.id === v.pane.id);
-    [state.panes[a], state.panes[b]] = [state.panes[b], state.panes[a]];
-    layout(); save();
-  };
-}
-
 /* ---------- 配置とフォーカス ---------- */
+// 右の一覧で最後に選んだ 1 枚だけを左に大きく出す（CSS が .focus 以外を隠す）
 function layout() {
-  const n = state.panes.length, grid = $('#grid');
-  const cols = Math.max(1, Math.min(n || 1, state.columns || (n <= 1 ? 1 : n <= 4 ? 2 : 3)));
-  grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
-  // DOMを動かさず order で並べる（端末のスクロール位置とフォーカスを保つ）
-  state.panes.forEach((p, i) => {
-    const r = views.get(p.id).root;
-    r.style.order = i;
-    r.style.gridColumn = i === n - 1 && n % cols ? `span ${cols - (n % cols) + 1}` : '';
-    r.classList.toggle('maxed', p.id === maxed);
-    views.get(p.id).maxBtn.textContent = p.id === maxed ? '戻す' : '拡大';
-  });
-  grid.classList.toggle('max', !!maxed);
-  $('#empty').hidden = n > 0;
-  document.querySelectorAll('#cols button').forEach((b) => b.setAttribute('aria-pressed', Number(b.dataset.c) === state.columns));
-  if (!n) $('#cast').hidden = true;
+  $('#empty').hidden = state.panes.length > 0;
+  if (!state.panes.length) $('#cast').hidden = true;
   renderSide();
 }
-function toggleMax(id) { maxed = maxed === id ? null : id; layout(); focusPane(id); }
 function focusPane(id, grab = true) {
   const v = views.get(id); if (!v) return;
-  if (maxed && maxed !== id) { maxed = id; layout(); }
   focused = id;
   for (const o of views.values()) o.root.classList.toggle('focus', o === v);
   if (v.status === 'done') setStatus(v, 'idle');
-  if (grab) { v.root.scrollIntoView({ block: 'nearest' }); v.term.focus(); }
+  requestAnimationFrame(() => refit(v)); // 隠れていた端末を、表示されてから測り直す
+  if (grab) v.term.focus();
   renderSide();
 }
 
@@ -235,13 +203,13 @@ function pollIssue(v, now) {
   if (v.fetching || now - (v.polledAt || 0) < 10000) return;
   v.fetching = true; v.polledAt = now;
   const screen = v.screen;
-  bridge.pending(v.pane).catch(() => null).then((info) => {
+  bridge.pending(v.pane).then((info) => {
     v.fetching = false;
     v.wait = info;
     // 読んでいる間に画面の確認が変わったら、古い内容は捨てて読み直す
     if (v.screen !== screen) { v.polledAt = 0; return; }
     if (JSON.stringify(info) !== JSON.stringify(v.info)) { v.info = info; v.cardKey = ''; }
-  });
+  }, () => { v.fetching = false; }); // 読めなかったときは「待ちなし」とせず、前の結果のまま次の回で読み直す
 }
 function dropCard(v) {
   v.cardOff = false;
@@ -252,7 +220,10 @@ function dropCard(v) {
 }
 function updateCard(v) {
   if (v.cardOff) return;
-  const text = tailText(v, 40), c = choices(text);
+  const text = tailText(v, 40);
+  let c = choices(text);
+  // IssueDeck の返事待ちの間は端末に選択肢が出ない。本文の番号の並びをボタンにしないよう、選んでいる印の付いた並びだけを使う
+  if (issueWaiting(v) && !c?.cursor) c = null;
   // 選択肢が同じでも確認の本文が変われば別の確認
   const screen = confirmText(text);
   if (screen !== v.screen) {
@@ -516,7 +487,8 @@ function closeDeck() {
   $('#deck').hidden = true; document.body.classList.remove('deck-open'); deckLayout();
   // 答えてから閉じたなら、待ちが解けたかをすぐ確かめる
   for (const v of views.values()) if (v.pane.issue) v.polledAt = 0;
-  if (focused) views.get(focused)?.term.focus();
+  const v = focused && views.get(focused);
+  if (v) { requestAnimationFrame(() => refit(v)); v.term.focus(); }
 }
 const toggleDeck = () => ($('#deck').hidden ? openDeck() : closeDeck());
 new ResizeObserver(deckLayout).observe($('#deck-body'));
@@ -535,7 +507,7 @@ $('#deck-where').onclick = async () => { if (await askDeckUrl()) openDeck(); };
 function shortcut(e) {
   if (e.isComposing || !e.ctrlKey || e.altKey) return false;
   if (e.shiftKey) {
-    const f = { KeyN: openNew, KeyM: () => focused && toggleMax(focused), KeyB: toggleCast, KeyD: toggleDeck }[e.code];
+    const f = { KeyN: openNew, KeyB: toggleCast, KeyD: toggleDeck }[e.code];
     if (f) { f(); return true; }
   }
   if (e.key === 'Tab' && state.panes.length) {
@@ -556,10 +528,25 @@ function keyInTerm(e, v) {
   if (e.key === 'Enter' && e.shiftKey && !e.isComposing) { e.preventDefault(); if (v.running) bridge.write(v.pane.id, '\n'); return false; }
   return true;
 }
-$('#cols').onclick = (e) => { const c = e.target.dataset.c; if (c !== undefined) { state.columns = Number(c); maxed = null; layout(); save(); } };
 function font(d) { state.fontSize = Math.min(24, Math.max(8, state.fontSize + d)); for (const v of views.values()) { v.term.options.fontSize = state.fontSize; refit(v); } save(); }
 $('#font-down').onclick = () => font(-1);
 $('#font-up').onclick = () => font(1);
+$('#settings').onclick = () => $('#dlg-settings').showModal();
+
+/* 右一覧の幅を、境界のドラッグで変える */
+const RIGHT_MIN = 220, RIGHT_MAX = 520;
+function setRightWidth(w) { document.documentElement.style.setProperty('--right-w', `${Math.max(RIGHT_MIN, Math.min(RIGHT_MAX, w))}px`); }
+$('#resizer').addEventListener('pointerdown', (e) => {
+  const rz = e.currentTarget;
+  e.preventDefault(); rz.setPointerCapture(e.pointerId); rz.classList.add('drag');
+  const move = (ev) => {
+    const w = Math.max(RIGHT_MIN, Math.min(RIGHT_MAX, window.innerWidth - ev.clientX - 3));
+    setRightWidth(w); state.rightWidth = w;
+    const v = focused && views.get(focused); if (v) refit(v);
+  };
+  const up = () => { rz.classList.remove('drag'); document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); save(); };
+  document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
+});
 
 /* ---------- 更新 ---------- */
 let version = '';
@@ -583,6 +570,7 @@ $('#update').onclick = async () => {
 (async () => {
   const r = await bridge.load(); ({ home, workRoot, sep } = r); version = r.version; drawUpdate(r.update);
   if (r.data) state = { ...state, ...r.data };
+  if (state.rightWidth) setRightWidth(state.rightWidth);
   for (const p of state.panes) mount(p);
   layout();
   if (state.panes[0]) focusPane(state.panes[0].id);

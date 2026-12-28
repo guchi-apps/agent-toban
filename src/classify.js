@@ -25,32 +25,39 @@
     for (let i = lines.length - 1; i >= 0; i--) { const m = lines[i].match(ITEM); if (m && m[2] === '1') { start = i; break; } }
     if (start >= 0) {
       const options = [];
+      // cursor は、選んでいる印（Claude Code の ❯、Codex の ›）が付いた並びか。> と ● は本文にも出るので含めない
+      let cursor = false;
       for (let i = start; i < lines.length; i++) {
         const m = lines[i].match(ITEM);
-        if (m && Number(m[2]) === options.length + 1 && m[3]) options.push({ key: m[2], label: m[3], current: !!m[1] });
+        if (m && Number(m[2]) === options.length + 1 && m[3]) {
+          options.push({ key: m[2], label: m[3], current: !!m[1] });
+          cursor ||= /[❯›]/.test(m[1] || '');
+        }
       }
       let question = '';
       for (let i = start - 1; i >= 0 && i >= start - 4; i--) {
         const l = lines[i].replace(/^[\s│|╭╰─]+|[\s│|╮╯─]+$/g, '');
         if (l) { question = l; break; }
       }
-      if (options.length >= 2) return { question, options };
+      if (options.length >= 2) return { question, options, cursor };
     }
     const yn = lines.map((l) => l.trim()).reverse().find((l) => /\(y\/n\)|\[y\/n\]/i.test(l));
     if (yn) return { question: yn, options: [{ key: 'y\r', label: 'はい (y)' }, { key: 'n\r', label: 'いいえ (n)' }] };
     return null;
   }
   // 確認が変わったかを比べるための、選択肢とその上の本文。下の行と、経過秒が動く作業中の表示は含めない
+  const COUNTER = /\btool uses?\b|\d[\d.]*k? tokens\b/; // 裏で動く処理の件数表示
   function confirmText(text) {
-    const lines = String(text || '').split('\n').filter((l) => !BUSY.some((r) => r.test(l)));
+    const lines = String(text || '').split('\n').filter((l) => !COUNTER.test(l) && !BUSY.some((r) => r.test(l)));
     const found = choices(lines.join('\n'));
     if (!found) return '';
     const num = (l) => l.match(ITEM)?.[2];
     let start = lines.findLastIndex((l) => num(l) === '1'), end = start, n = 1;
     for (let i = start + 1; start >= 0 && i < lines.length; i++) if (Number(num(lines[i])) === n + 1) { n++; end = i; }
     if (n < 2) start = end = lines.findLastIndex((l) => /\(y\/n\)|\[y\/n\]/i.test(l));
-    // カーソルの移動は無視する
-    return lines.slice(Math.max(0, start - 12), end + 1).join('\n').replace(/^[\s│|]*[❯›>●]?\s*(?=\d)/gm, '');
+    // 画面は末尾40行を読むので、行の増減で上端がずれても同じ確認と分かるよう、上は30行までにする。
+    // カーソルの移動と、実行中の行の点滅（● の有無）は無視する
+    return lines.slice(Math.max(0, start - 30), end + 1).map((l) => l.replace(/^[\s│|]*[●○⏺]?\s*/, '').replace(/^[❯›>]\s*(?=\d)/, '')).join('\n');
   }
   if (typeof module !== 'undefined' && module.exports) module.exports = { classify, choices, confirmText };
   else { root.classify = classify; root.choices = choices; root.confirmText = confirmText; }
