@@ -1,9 +1,9 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
-const { parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, endSessionScript } = require('../src/spec');
+const { parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, endSessionScript, issueTitleScript } = require('../src/spec');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
-const { classify, choices, confirmText } = require('../src/classify');
+const { classify, choices, confirmText, agentTitle } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
 
 test('Windowsでは cmd.exe 経由で起動し、再開時は同じ会話を開く', () => {
@@ -216,4 +216,34 @@ test('接続先のセッションを終了するコマンドは、名前を引�
   execFileSync('sh', ['-n'], { input: script });
   assert.match(script, /tmux -u kill-session -t '=toban-claude-1a2b3c'/);
   for (const bad of ['', "a'; rm -rf ~", 'a:b', 'a.b']) assert.throws(() => endSessionScript(bad));
+});
+
+test('端末のタイトルから会話の要約だけを取り出す', () => {
+  assert.equal(agentTitle('✳ 予約の並び順を直す', 'toban-claude-1'), '予約の並び順を直す');
+  assert.equal(agentTitle('⠂ 予約の並び順を直す', 'toban-claude-1'), '予約の並び順を直す');
+  for (const t of ['✳ Claude Code', '✳ blog-remote-ab12cd34', '✳ blog #56', 'my-host', 'C:\\Windows\\system32\\cmd.exe', '']) assert.equal(agentTitle(t, 'blog-remote-ab12cd34'), '');
+});
+
+test('一覧の取得からタイトルを読む（リモートセッションは最初の指示）', () => {
+  const user = (content, more) => `@@P|${JSON.stringify({ type: 'user', message: { role: 'user', content }, ...more })}`;
+  const out = ['@@S|toban-claude-1|1|/a', '@@T|✳ 公開の手順を確認', '画面',
+    '@@S|blog-remote-ab12cd34|2|/b', '@@T|✳ blog-remote-ab12cd34', user('記録', { isMeta: true }), user('<command-name>/clear</command-name>'), '@@P|{壊れた行', user([{ type: 'text', text: '## 下書きの保存を直して\n詳しくは次のとおり' }]), user('次の指示'), '画面',
+    '@@END'].join('\n');
+  assert.deepEqual(parseSessions(out).map((s) => [s.topic, s.tail]), [['公開の手順を確認', ['画面']], ['下書きの保存を直して', ['画面']]]);
+});
+
+test('接続先の一覧のスクリプトが、タイトルと最初の指示を出す', { skip: process.platform === 'win32' }, () => {
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-'));
+  const dir = path.join(h, 'w'), log = path.join(h, '.claude', 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'));
+  fs.mkdirSync(dir, { recursive: true }); fs.mkdirSync(log, { recursive: true });
+  fs.writeFileSync(path.join(log, 'a.jsonl'), `${JSON.stringify({ type: 'user', message: { content: '下書きの保存を直して' } })}\n`);
+  const tmux = `tmux() { case $2 in list-sessions) echo 'blog-remote-ab12cd34|1|${dir}' ;; display-message) echo '✳ blog-remote-ab12cd34' ;; capture-pane) echo '> ' ;; esac; }`;
+  const out = execFileSync('sh', ['-c', `${tmux}\n${LIST_SCRIPT}`], { env: { PATH: process.env.PATH, HOME: h } }).toString();
+  assert.equal(parseSessions(out)[0].topic, '下書きの保存を直して');
+  fs.rmSync(h, { recursive: true, force: true });
+});
+
+test('Issue の見出しを読むコマンドは、指定を検査してから組み立てる', () => {
+  assert.match(issueTitleScript({ repo: 'example/blog', number: 56 }), /gh api 'repos\/example\/blog\/issues\/56' --jq \.title/);
+  for (const i of [{ repo: "a/b'; rm", number: 1 }, { repo: 'a/b', number: '1' }, { repo: 'a/b', number: 0 }]) assert.throws(() => issueTitleScript(i));
 });

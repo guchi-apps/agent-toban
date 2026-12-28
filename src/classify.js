@@ -59,6 +59,12 @@
     // カーソルの移動と、実行中の行の点滅（● の有無）は無視する
     return lines.slice(Math.max(0, start - 30), end + 1).map((l) => l.replace(/^[\s│|]*[●○⏺]?\s*/, '').replace(/^[❯›>]\s*(?=\d)/, '')).join('\n');
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = { classify, choices, confirmText };
-  else { root.classify = classify; root.choices = choices; root.confirmText = confirmText; }
+  // 端末のタイトルから、何をしている会話かを取り出す。Claude Code は「✳ 要約」（作業中は回る点字）の形で付ける。
+  // 印の無いもの（PC名やシェルが付けるもの）と、中身の分からない名前（既定の名前・セッション名・"repo #番号"）は使わない
+  function agentTitle(raw, name) {
+    const t = String(raw || '').match(/^[✳\u2800-\u28ff]\s*(.+)$/)?.[1].trim();
+    return !t || t === 'Claude Code' || t === name || /^[\w.-]+ #\d+$/.test(t) ? '' : t;
+  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = { classify, choices, confirmText, agentTitle };
+  else { root.classify = classify; root.choices = choices; root.confirmText = confirmText; root.agentTitle = agentTitle; }
 })(typeof window !== 'undefined' ? window : globalThis);

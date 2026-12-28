@@ -1,5 +1,5 @@
 'use strict';
-/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, classify, choices, confirmText, bridge */
+/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, classify, choices, confirmText, agentTitle, bridge */
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const AGENTS = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini', shell: 'ターミナル', custom: 'その他' };
@@ -56,6 +56,7 @@ function mount(pane) {
 
   term.onData((d) => { if (v.running) bridge.write(pane.id, d); });
   term.onResize(({ cols, rows }) => bridge.resize(pane.id, cols, rows));
+  term.onTitleChange((s) => setTopic(pane, agentTitle(s, pane.tmux)));
   term.onBell(() => { if (v.running && v.status !== 'busy') alertUser(v, 'から通知があります'); });
   term.textarea.addEventListener('focus', () => focusPane(pane.id, false));
   term.attachCustomKeyEventHandler((e) => keyInTerm(e, v));
@@ -85,6 +86,11 @@ async function start(pane, resume) {
   } catch (e) { v.running = false; stopped(v, cleanErr(e), !resume); }
 }
 
+// 一覧に出すタイトル（会話の要約）。次に開いたときもすぐ出せるよう、ペインの設定に残す
+function setTopic(pane, topic) {
+  if (!topic || pane.topic === topic) return;
+  pane.topic = topic; save(); renderSide();
+}
 // どのリポジトリで動いているかは、一度分かったらペインの設定に残す（接続が切れても一覧の場所が動かないように）
 function setRepo(pane, repo) {
   if (!repo || pane.repo || pane.issue) return;
@@ -106,7 +112,7 @@ function stopped(v, msg, sameAgain) {
   if (canResume && !sameAgain) kids.push(el('button', { textContent: '続きから開く', onclick: () => start(p, true) }));
   kids.push(el('button', {
     textContent: ssh ? '再接続' : canResume ? '新しい会話で開く' : 'もう一度開く',
-    onclick: () => { if (p.agent === 'claude' && p.started && !ssh) p.sessionId = crypto.randomUUID(); v.term.reset(); start(p, false); },
+    onclick: () => { if (!ssh) delete p.topic; if (p.agent === 'claude' && p.started && !ssh) p.sessionId = crypto.randomUUID(); v.term.reset(); start(p, false); },
   }));
   v.over = el('div', { className: 'over' }, ...kids);
   v.root.append(v.over);
@@ -165,7 +171,7 @@ function rename(v) {
   let over = false;
   const done = (ok) => {
     if (over) return; over = true;
-    if (ok && input.value.trim()) { v.pane.title = v.title.textContent = input.value.trim(); v.root.setAttribute('aria-label', v.pane.title); save(); }
+    if (ok && input.value.trim() && input.value.trim() !== v.pane.title) { v.pane.renamed = true; v.pane.title = v.title.textContent = input.value.trim(); v.root.setAttribute('aria-label', v.pane.title); save(); }
     input.replaceWith(v.title); renderSide();
   };
   input.onkeydown = (e) => { if (e.isComposing) return; if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); };
@@ -357,22 +363,53 @@ function shortName(title, repo) {
   const m = title.match(/^(#\d+) (.+)$/);
   return m && m[2] === base ? m[1] : title;
 }
-function item({ status, name, device, tip, onclick, current }) {
-  const b = el('button', { onclick, title: tip }, el('span', { className: 'lamp' }), el('span', { className: 'name', textContent: name }),
+// Issue の見出し。取れなかったものは10分おいて読み直す
+const issueTitles = new Map(); // "owner/repo#番号" -> { title, at }
+function issueTitle(host, issue) {
+  const key = `${issue.repo}#${issue.number}`, cur = issueTitles.get(key);
+  if (!cur || (!cur.title && !cur.loading && Date.now() - cur.at > 600000)) {
+    const next = { loading: true };
+    issueTitles.set(key, next);
+    bridge.issueTitle(host, issue).catch(() => null).then((title) => {
+      Object.assign(next, { title, loading: false, at: Date.now() });
+      if (!title) return;
+      for (const p of state.panes) if (p.issue && `${p.issue.repo}#${p.issue.number}` === key && p.issueTitle !== title) { p.issueTitle = title; save(); }
+      renderSide();
+    });
+  }
+  return issueTitles.get(key).title;
+}
+// 自動で付けた名前か。利用者が付けた名前は、タイトルで置き換えない
+const autoNamed = (p) => !p.renamed && (p.title === p.tmux || p.title === AGENTS[p.agent] || p.title.endsWith(` · ${AGENTS[p.agent]}`) || (!!p.issue && p.title === `#${p.issue.number} ${baseName(p.issue.repo)}`));
+function paneLabel(p, repo) {
+  const name = shortName(p.title, repo);
+  if (!autoNamed(p)) return { name };
+  if (p.issue) {
+    const title = (p.place === 'ssh' && issueTitle(p.host, p.issue)) || p.issueTitle;
+    return title ? { num: `#${p.issue.number}`, name: title } : { name };
+  }
+  return { name: p.topic || name };
+}
+function item({ status, num, name, device, tip, onclick, current }) {
+  const b = el('button', { onclick, title: tip }, el('span', { className: 'lamp' }), el('span', { className: 'name' }, num ? el('span', { className: 'num', textContent: num }) : '', name),
     el('span', { className: 'meta' }, el('span', { className: 'dev', textContent: device }), el('span', { className: 'st', textContent: STATUS[status] })));
   b.dataset.s = status; if (current) b.setAttribute('aria-current', 'true');
   return el('li', {}, b);
 }
 function paneItem(p, repo) {
   const v = views.get(p.id);
-  const li = item({ status: v.status, name: shortName(p.title, repo), device: deviceOf(p), tip: `${p.title}\n${placeText(p)}`, onclick: () => focusPane(p.id), current: p.id === focused });
+  const { num, name } = paneLabel(p, repo);
+  const full = [num, name].filter(Boolean).join(' ');
+  const li = item({ status: v.status, num, name, device: deviceOf(p), tip: `${full}\n${full === p.title ? '' : `${p.title}\n`}${placeText(p)}`, onclick: () => focusPane(p.id), current: p.id === focused });
   li.firstChild.dataset.pane = p.id;
   return li;
 }
 function restItem({ h, s }) {
-  const name = s.issue ? `#${s.issue.number}` : s.name;
-  const tip = `${s.name}\n${s.issue ? `IssueDeck ${s.issue.repo}#${s.issue.number}\n` : ''}${s.path}\n押すと開きます`;
-  const li = item({ status: classify(s.tail.join('\n')), name, device: h.name, tip, onclick: () => openRemote(h, s) });
+  const title = s.issue && issueTitle(h.target, s.issue);
+  const num = title ? `#${s.issue.number}` : '';
+  const name = title || (s.issue ? `#${s.issue.number}` : s.topic || s.name);
+  const tip = `${title || s.topic ? `${[num, name].filter(Boolean).join(' ')}\n` : ''}${s.name}\n${s.issue ? `IssueDeck ${s.issue.repo}#${s.issue.number}\n` : ''}${s.path}\n押すと開きます`;
+  const li = item({ status: classify(s.tail.join('\n')), num, name, device: h.name, tip, onclick: () => openRemote(h, s) });
   li.firstChild.classList.add('closed');
   li.firstChild.dataset.tmux = s.name;
   return li;
@@ -407,7 +444,7 @@ function drawSide() {
   if (!$('#cast').hidden) drawTargets();
 }
 function openRemote(h, s) {
-  addPane({ id: crypto.randomUUID(), title: s.issue ? `#${s.issue.number} ${s.issue.repo.split('/')[1]}` : s.name, agent: 'shell', place: 'ssh', host: h.target, dir: s.path, tmux: s.name, attach: true, ...(s.issue ? { issue: s.issue } : {}), ...(s.repo ? { repo: s.repo } : {}) });
+  addPane({ id: crypto.randomUUID(), title: s.issue ? `#${s.issue.number} ${s.issue.repo.split('/')[1]}` : s.name, agent: 'shell', place: 'ssh', host: h.target, dir: s.path, tmux: s.name, attach: true, ...(s.issue ? { issue: s.issue } : {}), ...(s.repo ? { repo: s.repo } : {}), ...(s.topic ? { topic: s.topic } : {}), ...(s.issue && issueTitle(h.target, s.issue) ? { issueTitle: issueTitle(h.target, s.issue) } : {}) });
 }
 async function refreshHost(target) {
   const r = remote.get(target) || {};
@@ -418,7 +455,7 @@ async function refreshHost(target) {
   if (cur.stale) { cur.loading = false; return refreshHost(target); }
   remote.set(target, res);
   for (const s of res.sessions || []) {
-    for (const p of state.panes) if (p.place === 'ssh' && p.host === target && p.tmux === s.name) setRepo(p, s.repo);
+    for (const p of state.panes) if (p.place === 'ssh' && p.host === target && p.tmux === s.name) { setRepo(p, s.repo); setTopic(p, s.topic); }
   }
   renderSide();
 }
