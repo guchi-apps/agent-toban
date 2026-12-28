@@ -339,4 +339,17 @@ function remoteSaveCommand(name) {
 }
 const quotePath = (p) => (/\s/.test(p) ? `"${p}"` : p);
 
-module.exports = { promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+// 同時に動かす数を max までに抑える。超えた分は順番を待つ。run は Promise を返す関数
+function limiter(max) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    if (active >= max || !queue.length) return;
+    active++;
+    const { run, resolve, reject } = queue.shift();
+    new Promise((r) => r(run())).then(resolve, reject).finally(() => { active--; next(); });
+  };
+  return (run) => new Promise((resolve, reject) => { queue.push({ run, resolve, reject }); next(); });
+}
+
+module.exports = { limiter, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

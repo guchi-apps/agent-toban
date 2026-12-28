@@ -388,8 +388,14 @@ function issueTitle(host, issue) {
   }
   return issueTitles.get(key).title;
 }
+// 追加するときに「新しいフォルダ」の名前を入力したか。名前を空欄にすると日時（stamp）がフォルダ名になる
+const typedName = (p) => {
+  if (p.prep !== 'mkdir') return false;
+  const folder = p.dir.split(/[\\/]/).pop();
+  return !/^\d{8}-\d{6}$/.test(folder) && p.title === `${folder} · ${AGENTS[p.agent]}`;
+};
 // 自動で付けた名前か。利用者が付けた名前は、タイトルで置き換えない
-const autoNamed = (p) => !p.renamed && (p.title === p.tmux || p.title === AGENTS[p.agent] || p.title.endsWith(` · ${AGENTS[p.agent]}`) || (!!p.issue && p.title === `#${p.issue.number} ${baseName(p.issue.repo)}`));
+const autoNamed = (p) => !p.renamed && !typedName(p) && (p.title === p.tmux || p.title === AGENTS[p.agent] || p.title.endsWith(` · ${AGENTS[p.agent]}`) || (!!p.issue && p.title === `#${p.issue.number} ${baseName(p.issue.repo)}`));
 function paneLabel(p, repo) {
   const name = shortName(p.title, repo);
   if (!autoNamed(p)) return { name };

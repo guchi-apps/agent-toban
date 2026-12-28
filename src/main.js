@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
-const { buildLaunch, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript, issueTitleScript } = require('./spec');
+const { buildLaunch, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript, issueTitleScript, limiter } = require('./spec');
 const { createUpdater } = require('./updater');
 
 if (process.env.AGENT_TOBAN_DATA) app.setPath('userData', process.env.AGENT_TOBAN_DATA);
@@ -164,13 +164,15 @@ ipcMain.handle('remote:end', (_e, host, name) => new Promise((resolve) => {
 }));
 
 // Issue の見出し。取れなければ null（一覧は番号だけになる）
-ipcMain.handle('issue:title', (_e, host, issue) => new Promise((resolve) => {
+// 一覧は Issue の数だけまとめて聞いてくるので、SSH 接続は同時に3本までにする
+const titleSlot = limiter(3);
+ipcMain.handle('issue:title', (_e, host, issue) => titleSlot(() => new Promise((resolve) => {
   let args, script;
   try { args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), 'sh -s']; script = issueTitleScript(issue); } catch { return resolve(null); }
   const child = execFile(sshPath(), args, { timeout: 20000, windowsHide: true }, (err, stdout) => resolve(err ? null : stdout.trim() || null));
   child.stdin.on('error', () => {});
   child.stdin.end(script);
-}));
+})));
 
 // 選択肢に出すリポジトリの一覧。host が無ければこのPCの gh、あれば接続先の gh で取る。
 // 取れない理由は reason（nogh / auth / other）で返し、画面が案内を出し分ける
