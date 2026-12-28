@@ -7,6 +7,13 @@ const path = require('node:path'), fs = require('node:fs'), os = require('node:o
 const { classify, choices, confirmText, agentTitle } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
 
+// 起動コマンドは sh -c の中で tmux を呼ぶので、偽物はシェル関数ではなく実行ファイルにする
+function withFakeTmux(body, fn) {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-bin-'));
+  fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  try { return fn(`${bin}:${process.env.PATH}`); } finally { fs.rmSync(bin, { recursive: true, force: true }); }
+}
+
 test('Windowsでは cmd.exe 経由で起動し、再開時は同じ会話を開く', () => {
   const p = { agent: 'claude', place: 'local', sessionId: id };
   assert.deepEqual(buildLaunch(p, { platform: 'win32' }), { file: 'cmd.exe', args: `/d /s /c "claude --session-id ${id}"` });
@@ -36,12 +43,24 @@ test('一覧の取得は、サーバーが無ければ0件、ほかの失敗は�
   assert.throws(() => parseSessions(run('error connecting to /tmp/tmux-1000/default (Permission denied)')), /Permission denied/);
 });
 
-test('SSH先のコマンドは引用符が入れ子でも sh として正しい', () => {
+test('SSH先のコマンドは引用符が入れ子でも sh として正しい', { skip: process.platform === 'win32' }, () => {
   const p = { agent: 'custom', command: `echo 'a b' "$X"`, place: 'ssh', host: 'u@h', tmux: `x y`, dir: `~/it's here` };
   const cmd = buildLaunch(p, { platform: 'win32' }).args.at(-1);
-  const out = execFileSync('sh', ['-c', `tmux() { printf '%s\\n' "$@"; }\n${cmd.replace(/^PATH=\S+ /, '')}`], { env: { HOME: '/H', PATH: process.env.PATH } }).toString().split('\n');
+  const out = withFakeTmux(`printf '%s\\n' "$@"`, (PATH) => execFileSync('sh', ['-c', cmd], { env: { HOME: '/H', PATH } }).toString().split('\n'));
   assert.deepEqual(out.slice(0, 8), ['-u', '-Thyperlinks', 'new-session', '-A', '-s', 'x y', '-c', `/H/it's here`]);
   assert.equal(out[8], `exec $SHELL -lic 'echo '\\''a b'\\'' "$X"'`);
+});
+test('接続先のログインシェルが fish でも読めるように、tmux の判定は sh に任せる', () => {
+  const p = { place: 'ssh', host: 'u@h', tmux: 't', agent: 'shell', dir: '~' };
+  for (const cmd of [buildLaunch(p), buildLaunch({ ...p, seen: true })].map((l) => l.args.at(-1))) {
+    assert.match(cmd, /^sh -c '[^'\\]*' toban (new|attach)-session /);
+    assert.doesNotMatch(cmd.replace(/'[^']*'/, ''), /\$\(|&&/);
+  }
+});
+test('-T の無い古い tmux には、付けずにつなぐ', { skip: process.platform === 'win32' }, () => {
+  const cmd = buildLaunch({ place: 'ssh', host: 'u@h', tmux: 't', seen: true }).args.at(-1);
+  const out = withFakeTmux(`[ "$1" = -T ] && exit 1; echo "$*"`, (PATH) => execFileSync('sh', ['-c', cmd], { env: { PATH } }).toString());
+  assert.equal(out, '-u attach-session -t =t\n');
 });
 test('ssh のオプションに化ける接続先や不正な名前は拒否する', () => {
   for (const host of ['-oProxyCommand=x', 'a b', '', 'u@h;ls']) assert.throws(() => buildLaunch({ agent: 'shell', place: 'ssh', host, tmux: 'a' }));
@@ -80,10 +99,10 @@ test('このPCの準備: 新規はフォルダを作り、リポジトリは本�
   assert.throws(() => localPrep({ prep: 'worktree', repo: 'bad', dir: '/w/b-worktrees/t' }, path.posix));
   assert.deepEqual(localPrep({ dir: '/w' }), []);
 });
-test('SSH先の準備: tmux の前に sh で実行され、作業用コピーが既にあれば何もしない', () => {
+test('SSH先の準備: tmux の前に sh で実行され、作業用コピーが既にあれば何もしない', { skip: process.platform === 'win32' }, () => {
   const run = (p, extra = '', home = '/nonexistent-home') => {
     const cmd = buildLaunch({ agent: 'shell', place: 'ssh', host: 'u@h', tmux: 't', ...p }, { platform: 'win32' }).args.at(-1);
-    return execFileSync('sh', ['-c', `cd /tmp; git() { case "$3" in config) echo https://github.com/a/b.git;; *) echo "git $*";; esac; }; tmux() { echo "tmux $*"; }; ${extra}\n${cmd}`], { env: { HOME: home, PATH: process.env.PATH } }).toString();
+    return withFakeTmux('echo "tmux $*"', (PATH) => execFileSync('sh', ['-c', `cd /tmp; git() { case "$3" in config) echo https://github.com/a/b.git;; *) echo "git $*";; esac; }; ${extra}\n${cmd}`], { env: { HOME: home, PATH } }).toString());
   };
   const out = run({ prep: 'worktree', repo: 'a/b', dir: '~/apps/b-worktrees/toban-1' });
   assert.equal(out, ['リポジトリを準備しています…', 'git clone https://github.com/a/b.git /nonexistent-home/apps/b',
