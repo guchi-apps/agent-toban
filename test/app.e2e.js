@@ -66,12 +66,15 @@ const add = async (page, { agent = 'claude', place = 'local', mode = 'dir', dir,
 };
 // 取得元（bare）と、それを origin に持つ本体を作る
 const git = (...a) => execFileSync('git', a, { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).toString();
-const makeRepo = (base) => {
+const makeRepo = (base, repo) => {
   const origin = base + '-origin.git', seed = base + '-seed';
   git('init', '-q', '--bare', '-b', 'main', origin); git('init', '-q', '-b', 'main', seed);
   fs.writeFileSync(path.join(seed, 'README.md'), 'hello\n'); git('-C', seed, 'add', '.'); git('-C', seed, 'commit', '-qm', 'init');
   git('-C', seed, 'push', '-q', origin, 'main'); git('clone', '-q', origin, base);
   fs.rmSync(seed, { recursive: true, force: true });
+  // origin は GitHub の URL に見せ、実際の取得はこのマシンの bare へ向ける
+  git('-C', base, 'remote', 'set-url', 'origin', `https://github.com/${repo}.git`);
+  git('-C', base, 'config', `url.${origin}.insteadOf`, `https://github.com/${repo}.git`);
 };
 const remoteName = `toban-e2e-${process.pid}`;
 const rhome = os.userInfo().homedir; // 接続先（このマシンの同じユーザー）のホーム
@@ -164,7 +167,7 @@ const cardShot = async (page, i, file) => {
     assert.match(await page.locator('.pane').nth(2).locator('.where').innerText(), /agent-work.tool-a$/); console.log('ok 新規フォルダ');
 
     // リポジトリで作業: 本体はそのままに、worktree を作ってそこで動く
-    makeRepo(path.join(tmp, 'agent-work', 'repos', 'my-repo'));
+    makeRepo(path.join(tmp, 'agent-work', 'repos', 'my-repo'), 'someone/my-repo');
     await page.click('#new');
     await page.locator('input[value=claude] + span').click();
     await page.selectOption('#f-place', 'local');
@@ -190,7 +193,7 @@ const cardShot = async (page, i, file) => {
     // SSH 接続先でも同じ: ~/agent-work/<名前> と ~/apps/<repo>-worktrees/toban-…
     await add(page, { place: target, mode: 'new', name: remoteName, agent: 'custom', command: 'pwd; sleep 30' });
     await until('接続先で新規フォルダ', async () => (await text(page, 4)).includes(`${rhome}/agent-work/${remoteName}`));
-    makeRepo(`${rhome}/apps/${remoteName}`);
+    makeRepo(`${rhome}/apps/${remoteName}`, `someone/${remoteName}`);
     await page.click('#new');
     await page.selectOption('#f-place', target);
     await page.locator('input[value=repo] + span').click();

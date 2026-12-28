@@ -48,6 +48,35 @@ function repoOf(s) {
 }
 const cloneUrl = (repo) => `https://github.com/${repo}.git`;
 
+// 本体の origin がどのリポジトリを指すか。GitHub でないと分かる形は null
+// SSH は ~/.ssh/config の別名（github-work:owner/repo など）を使えるので、ドットの無いホスト名と github.com-◯◯ も通す
+function originRepo(url) {
+  const u = String(url || '').trim().replace(/\/$/, '').replace(/\.git$/i, '');
+  const https = u.match(/^https:\/\/(?:[^/@]*@)?github\.com\/(.+)$/i);
+  if (https) return repoOf(https[1]);
+  const ssh = u.match(/^ssh:\/\/(?:[^/@]*@)?([^/:]+)(?::\d+)?\/(.+)$/i) || (!u.includes('://') && u.match(/^(?:[^/@:]*@)?([^/:]+):(.+)$/));
+  return ssh && /^(github\.com|ssh\.github\.com|github\.com-[^.]+|[^.]+)$/i.test(ssh[1]) ? repoOf(ssh[2]) : null;
+}
+
+// 同じ名前の本体に持ち主の違うリポジトリが入っていたら止める（GitHub は大文字小文字を区別しない）
+const ORIGIN_HELP = '別のリポジトリを使うには、このフォルダを移してから起動してください（このフォルダから作った作業用コピーは使えなくなります）。';
+function checkOrigin(url, repo, base) {
+  if (originRepo(url)?.toLowerCase() === repo.toLowerCase()) return;
+  const shown = String(url || '').trim().replace(/\/\/[^/@]*@/, '//') || 'なし'; // URL に埋め込まれた認証情報は出さない
+  throw new Error(`本体のフォルダに、選んだものと違うリポジトリが入っています: ${base}\n選んだリポジトリ: ${repo}\n入っているもの（origin）: ${shown}\n${ORIGIN_HELP}`);
+}
+
+// 接続先用の同じ検査（originRepo と判定をそろえる）。引数: 本体の場所、選んだリポジトリ
+const ORIGIN_CHECK_SH = [
+  'toban_origin() { u=$(git -C "$1" config --get remote.origin.url 2>/dev/null)',
+  `n=$(printf '%s' "$u" | tr 'A-Z' 'a-z'); n=\${n%/}; n=\${n%.git}; h=; r=`,
+  'case $n in https://*) r=${n#https://}; h=${r%%/*}; h=${h#*@}; r=${r#*/}; [ "$h" = github.com ] || r= ;; *) case $n in ssh://*) r=${n#ssh://}; h=${r%%/*}; h=${h#*@}; h=${h%:*}; r=${r#*/} ;; *://*) ;; *:*) h=${n%%:*}; h=${h#*@}; r=${n#*:} ;; esac; case $h in github.com|ssh.github.com) ;; github.com-*) case ${h#github.com-} in *.*) r= ;; esac ;; *.*|*/*) r= ;; esac ;; esac',
+  `[ "$r" = "$(printf '%s' "$2" | tr 'A-Z' 'a-z')" ] && return 0`,
+  `u=$(printf '%s' "$u" | sed 's#//[^/@]*@#//#')`,
+  `printf '%s\\n' "本体のフォルダに、選んだものと違うリポジトリが入っています: $1" "選んだリポジトリ: $2" "入っているもの（origin）: \${u:-なし}" ${sq(ORIGIN_HELP)}`,
+  'return 1; }',
+].join('; ');
+
 // 作業フォルダの準備（初回だけ効く。フォルダがあれば何もしない）
 // worktree の元になる本体は「<worktree の親>-worktrees」の "-worktrees" を除いた場所に置く
 //   例: ~/apps/foo-worktrees/toban-1a2b3c4d の本体は ~/apps/foo（IssueDeck と同じ並び）
@@ -56,6 +85,7 @@ function worktreeSteps(p, base) {
   if (!repo) throw new Error(`リポジトリの形式が正しくありません: ${p.repo || '(未入力)'}（例: guchi-apps/agent-toban）`);
   return [
     { git: ['clone', cloneUrl(repo), base], unlessExists: '.git' },
+    { git: ['-C', base, 'config', '--get', 'remote.origin.url'], originMustBe: repo },
     { git: ['-C', base, 'fetch', '-q', 'origin'] },
     { git: ['-C', base, 'remote', 'set-head', 'origin', '-a'], optional: true },
     { git: ['-C', base, 'worktree', 'add', '-q', '--detach', p.dir, 'origin/HEAD'] },
@@ -82,11 +112,12 @@ function remotePrep(p) {
   if (p.prep !== 'worktree') throw new Error(`不明な準備です: ${p.prep}`);
   const base = worktreeBase(p.dir, (d) => d.replace(/\/+[^/]*\/*$/, ''));
   const steps = worktreeSteps(p, '@@BASE').map((s) => {
+    if (s.originMustBe) return `toban_origin ${remoteDir(base)} ${sq(s.originMustBe)}`;
     const cmd = 'git ' + s.git.map((a) => (a === '@@BASE' ? remoteDir(base) : a === p.dir ? dir : sq(a))).join(' ');
     if (s.unlessExists) return `{ [ -e ${remoteDir(base)}/${s.unlessExists} ] || ${cmd}; }`;
     return s.optional ? `{ ${cmd} >/dev/null 2>&1; true; }` : cmd;
   });
-  return `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin; if [ ! -e ${dir} ]; then echo 'リポジトリを準備しています…'; ${steps.join(' && ')} || { echo 'リポジトリの準備に失敗しました。上のメッセージを確認してください。'; false; }; fi`;
+  return `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin; ${ORIGIN_CHECK_SH}; if [ ! -e ${dir} ]; then echo 'リポジトリを準備しています…'; ${steps.join(' && ')} || { echo 'リポジトリの準備に失敗しました。上のメッセージを確認してください。'; false; }; fi`;
 }
 
 function buildLaunch(p, { platform = process.platform, resume = false } = {}) {
@@ -229,4 +260,4 @@ function transcriptScript({ sessionId, dir } = {}) {
 }
 const TRANSCRIPT_BYTES = 512 * 1024;
 
-module.exports = { parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+module.exports = { originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
