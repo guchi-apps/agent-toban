@@ -152,9 +152,14 @@ echo '@@END'
 // owner は tmux の名前に無いので、作業フォルダの origin から取る
 function issueOf(name, originUrl) {
   const n = String(name || '').match(/-issue-([1-9]\d{0,8})$/);
-  const m = String(originUrl || '').trim().match(/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/);
-  const repo = m && repoOf(m[1]);
+  const repo = githubRepo(originUrl);
   return n && repo ? { repo, number: Number(n[1]) } : null;
+}
+
+// git の origin が GitHub なら "owner/repo"。それ以外は null
+function githubRepo(originUrl) {
+  const m = String(originUrl || '').trim().match(/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/);
+  return (m && repoOf(m[1])) || null;
 }
 
 function parseSessions(out) {
@@ -168,7 +173,8 @@ function parseSessions(out) {
       list.push({ name, activity: Number(activity) || 0, path: path.join('|'), tail: [] });
     } else if (line.startsWith('@@O|') && list.length) {
       const s = list[list.length - 1];
-      const issue = issueOf(s.name, line.slice(4));
+      const repo = githubRepo(line.slice(4)), issue = issueOf(s.name, line.slice(4));
+      if (repo) s.repo = repo;
       if (issue) s.issue = issue;
     } else if (list.length) list[list.length - 1].tail.push(line);
   }
@@ -229,4 +235,4 @@ function transcriptScript({ sessionId, dir } = {}) {
 }
 const TRANSCRIPT_BYTES = 512 * 1024;
 
-module.exports = { parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+module.exports = { parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
