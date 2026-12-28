@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
-const { buildLaunch, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin } = require('./spec');
+const { buildLaunch, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, endSessionScript } = require('./spec');
 const { createUpdater } = require('./updater');
 
 if (process.env.AGENT_TOBAN_DATA) app.setPath('userData', process.env.AGENT_TOBAN_DATA);
@@ -150,6 +150,17 @@ ipcMain.handle('remote:list', (_e, host) => new Promise((resolve) => {
   });
   child.stdin.on('error', () => {}); // 接続失敗時の EPIPE。原因は上の stderr で伝える
   child.stdin.end(LIST_SCRIPT);
+}));
+
+// 接続先のセッションを終了する。失敗は { error } で返し、画面側はペインを残す
+ipcMain.handle('remote:end', (_e, host, name) => new Promise((resolve) => {
+  let args, script;
+  try { args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), 'sh -s']; script = endSessionScript(name); } catch (e) { return resolve({ error: e.message }); }
+  const child = execFile(sshPath(), args, { timeout: 20000, windowsHide: true }, (err, _out, stderr) => {
+    resolve(err ? { error: sshError(stderr) || (err.killed ? '応答がありません（20秒で打ち切り）' : err.message) } : {});
+  });
+  child.stdin.on('error', () => {});
+  child.stdin.end(script);
 }));
 
 // 選択肢に出すリポジトリの一覧。host が無ければこのPCの gh、あれば接続先の gh で取る。

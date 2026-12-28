@@ -39,9 +39,11 @@ function mount(pane) {
 
   const title = el('span', { className: 'title', textContent: pane.title, title: 'ダブルクリックで名前を変更' });
   const st = el('span', { className: 'st' });
-  const closeBtn = el('button', { textContent: '閉じる', onclick: () => closePane(pane.id) });
+  // 閉じる = 画面から外すだけ。終了する = エージェントを止める
+  const closeBtn = el('button', { textContent: '閉じる', title: pane.place === 'ssh' ? '画面から外します。エージェントは動き続けます' : '', onclick: () => removePane(pane.id) });
+  const endBtn = el('button', { className: 'end', textContent: '終了する', title: 'エージェントを止めます', onclick: () => endPane(pane.id) });
   const head = el('header', {}, el('span', { className: 'lamp' }), title,
-    el('span', { className: 'where', textContent: placeText(pane), title: placeText(pane) }), st, closeBtn);
+    el('span', { className: 'where', textContent: placeText(pane), title: placeText(pane) }), st, closeBtn, endBtn);
   const box = el('div', { className: 'term' });
   const root = el('section', { className: 'pane' }, head, box);
   root.dataset.id = pane.id;
@@ -49,7 +51,7 @@ function mount(pane) {
   $('#grid').append(root);
   term.open(box);
 
-  const v = { pane, term, fit, root, box, st, title, card: null, status: 'starting', running: false, lastOut: 0, quietSince: 0, over: null };
+  const v = { pane, term, fit, root, box, st, title, closeBtn, endBtn, card: null, status: 'starting', running: false, lastOut: 0, quietSince: 0, over: null };
   views.set(pane.id, v);
 
   term.onData((d) => { if (v.running) bridge.write(pane.id, d); });
@@ -120,11 +122,33 @@ bridge.onExit((id, code) => {
 });
 bridge.onFocusPane((id) => focusPane(id));
 
-async function closePane(id) {
+async function endPane(id) {
+  const v = views.get(id); if (!v || v.ending) return;
+  const p = v.pane, ssh = p.place === 'ssh';
+  const who = !ssh ? 'このPCで動いているエージェント' : p.issue ? `${hostName(p.host)}で動いている、IssueDeck の #${p.issue.number} のエージェント` : `${hostName(p.host)}で動いているエージェント`;
+  const body = `${who}を止めます。作業中の処理は中断されます。${ssh ? '画面から外すだけなら「閉じる」を使ってください。' : ''}`;
+  if (!(await confirmBox(`「${p.title}」を終了しますか？`, body, '終了する'))) return;
+  if (!views.has(id)) return;
+  if (ssh) {
+    v.ending = true;
+    const res = await bridge.endRemote(p.host, p.tmux);
+    v.ending = false;
+    if (res.error) {
+      // 止まっていないのに画面から消えないよう、ペインは残す
+      if (await confirmBox(`「${p.title}」を終了できませんでした`, res.error, 'もう一度試す')) endPane(id);
+      return;
+    }
+    const r = remote.get(p.host);
+    if (r?.sessions) r.sessions = r.sessions.filter((s) => s.name !== p.tmux);
+  }
+  await removePane(id);
+}
+
+async function removePane(id) {
   const v = views.get(id); if (!v) return;
   const local = v.pane.place !== 'ssh';
-  if (v.running && local && !(await confirmBox(`「${v.pane.title}」を閉じますか？`, 'このPCで動いているエージェントを止めます。作業中の処理は中断されます。', '止めて閉じる'))) return;
   await bridge.kill(id);
+  if (!views.has(id)) return;
   v.term.dispose(); v.root.remove(); views.delete(id);
   state.panes = state.panes.filter((p) => p.id !== id);
   if (focused === id) { focused = null; const next = orderedPanes()[0]; if (next) focusPane(next.id); }
@@ -175,6 +199,11 @@ function tailText(v, max = 15) {
 function setStatus(v, s) {
   if (v.status === s && v.root.dataset.s) return;
   v.status = s; v.root.dataset.s = s; v.st.textContent = STATUS[s];
+  // このPCのエージェントは裏に残せないので、動いている間は「終了する」、止まったら「閉じる」だけを出す。
+  // 接続先は接続が切れても動いていることがあるので、常に両方を出す
+  const ssh = v.pane.place === 'ssh';
+  v.closeBtn.hidden = !ssh && s !== 'stopped';
+  v.endBtn.hidden = !ssh && s === 'stopped';
   renderSide();
 }
 const lookingAt = (v) => focused === v.pane.id && document.hasFocus();
