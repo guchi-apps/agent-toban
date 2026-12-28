@@ -20,6 +20,7 @@ let saveTimer;
 function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => bridge.save(state), 200); }
 const cleanErr = (e) => String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 const hostName = (t) => state.hosts.find((h) => h.target === t)?.name || t;
+const deviceOf = (p) => (p.place === 'ssh' ? hostName(p.host) : 'このPC');
 const placeText = (p) => (p.place === 'ssh' ? hostName(p.host) + (p.dir ? `  ${p.dir}` : '') : p.dir || home);
 
 /* ---------- ペイン ---------- */
@@ -38,16 +39,19 @@ function mount(pane) {
 
   const title = el('span', { className: 'title', textContent: pane.title, title: 'ダブルクリックで名前を変更' });
   const st = el('span', { className: 'st' });
-  const closeBtn = el('button', { textContent: '閉じる', onclick: () => closePane(pane.id) });
+  // 閉じる = 画面から外すだけ。終了する = エージェントを止める
+  const closeBtn = el('button', { textContent: '閉じる', title: pane.place === 'ssh' ? '画面から外します。エージェントは動き続けます' : '', onclick: () => removePane(pane.id) });
+  const endBtn = el('button', { className: 'end', textContent: '終了する', title: 'エージェントを止めます', onclick: () => endPane(pane.id) });
   const head = el('header', {}, el('span', { className: 'lamp' }), title,
-    el('span', { className: 'where', textContent: placeText(pane), title: placeText(pane) }), st, closeBtn);
+    el('span', { className: 'where', textContent: placeText(pane), title: placeText(pane) }), st, closeBtn, endBtn);
   const box = el('div', { className: 'term' });
   const root = el('section', { className: 'pane' }, head, box);
+  root.dataset.id = pane.id;
   root.setAttribute('aria-label', pane.title);
   $('#grid').append(root);
   term.open(box);
 
-  const v = { pane, term, fit, root, box, st, title, card: null, status: 'starting', running: false, lastOut: 0, quietSince: 0, over: null };
+  const v = { pane, term, fit, root, box, st, title, closeBtn, endBtn, card: null, status: 'starting', running: false, lastOut: 0, quietSince: 0, over: null };
   views.set(pane.id, v);
 
   term.onData((d) => { if (v.running) bridge.write(pane.id, d); });
@@ -55,6 +59,9 @@ function mount(pane) {
   term.onBell(() => { if (v.running && v.status !== 'busy') alertUser(v, 'から通知があります'); });
   term.textarea.addEventListener('focus', () => focusPane(pane.id, false));
   term.attachCustomKeyEventHandler((e) => keyInTerm(e, v));
+  term.parser.registerOscHandler(52, copyFromTerm);
+  // 右クリックはコピー・貼り付けに使うので、端末の中のプログラムへは渡さない
+  for (const type of ['mousedown', 'mouseup']) box.addEventListener(type, (e) => { if (e.button === 2) e.stopPropagation(); }, true);
   title.ondblclick = () => rename(v);
   let t;
   new ResizeObserver(() => { clearTimeout(t); t = setTimeout(() => refit(v), 60); }).observe(box);
@@ -74,7 +81,20 @@ async function start(pane, resume) {
     await bridge.start(pane.id, pane, { cols: v.term.cols, rows: v.term.rows, resume });
     bridge.resize(pane.id, v.term.cols, v.term.rows); // 起動中に変わったサイズを反映
     pane.started = true; save();
+    learnRepo(pane);
   } catch (e) { v.running = false; stopped(v, cleanErr(e), !resume); }
+}
+
+// どのリポジトリで動いているかは、一度分かったらペインの設定に残す（接続が切れても一覧の場所が動かないように）
+function setRepo(pane, repo) {
+  if (!repo || pane.repo || pane.issue) return;
+  pane.repo = repo; save(); renderSide();
+}
+// このPCは作業フォルダの git から、接続先はセッションの一覧から調べる
+function learnRepo(pane) {
+  if (pane.repo || pane.issue) return;
+  if (pane.place === 'ssh') setTimeout(() => refreshHost(pane.host), 3000);
+  else if (pane.dir) bridge.repoOf(pane.dir).then((repo) => setRepo(pane, repo), () => {});
 }
 
 function stopped(v, msg, sameAgain) {
@@ -105,14 +125,36 @@ bridge.onExit((id, code) => {
 });
 bridge.onFocusPane((id) => focusPane(id));
 
-async function closePane(id) {
+async function endPane(id) {
+  const v = views.get(id); if (!v || v.ending) return;
+  const p = v.pane, ssh = p.place === 'ssh';
+  const who = !ssh ? 'このPCで動いているエージェント' : p.issue ? `${hostName(p.host)}で動いている、IssueDeck の #${p.issue.number} のエージェント` : `${hostName(p.host)}で動いているエージェント`;
+  const body = `${who}を止めます。作業中の処理は中断されます。${ssh ? '画面から外すだけなら「閉じる」を使ってください。' : ''}`;
+  if (!(await confirmBox(`「${p.title}」を終了しますか？`, body, '終了する'))) return;
+  if (!views.has(id)) return;
+  if (ssh) {
+    v.ending = true;
+    const res = await bridge.endRemote(p.host, p.tmux);
+    v.ending = false;
+    if (res.error) {
+      // 止まっていないのに画面から消えないよう、ペインは残す
+      if (await confirmBox(`「${p.title}」を終了できませんでした`, res.error, 'もう一度試す')) endPane(id);
+      return;
+    }
+    const r = remote.get(p.host);
+    if (r?.sessions) r.sessions = r.sessions.filter((s) => s.name !== p.tmux);
+  }
+  await removePane(id);
+}
+
+async function removePane(id) {
   const v = views.get(id); if (!v) return;
   const local = v.pane.place !== 'ssh';
-  if (v.running && local && !(await confirmBox(`「${v.pane.title}」を閉じますか？`, 'このPCで動いているエージェントを止めます。作業中の処理は中断されます。', '止めて閉じる'))) return;
   await bridge.kill(id);
+  if (!views.has(id)) return;
   v.term.dispose(); v.root.remove(); views.delete(id);
   state.panes = state.panes.filter((p) => p.id !== id);
-  if (focused === id) { focused = null; if (state.panes[0]) focusPane(state.panes[0].id); }
+  if (focused === id) { focused = null; const next = orderedPanes()[0]; if (next) focusPane(next.id); }
   layout(); save();
   if (!local) refreshHost(v.pane.host);
 }
@@ -141,6 +183,7 @@ function focusPane(id, grab = true) {
   const v = views.get(id); if (!v) return;
   focused = id;
   for (const o of views.values()) o.root.classList.toggle('focus', o === v);
+  if (grab && !$('#deck').hidden) closeDeck(); // IssueDeck は左の画面を覆うので、選んだら閉じて見せる
   if (v.status === 'done') setStatus(v, 'idle');
   requestAnimationFrame(() => refit(v)); // 隠れていた端末を、表示されてから測り直す
   if (grab) v.term.focus();
@@ -159,6 +202,11 @@ function tailText(v, max = 15) {
 function setStatus(v, s) {
   if (v.status === s && v.root.dataset.s) return;
   v.status = s; v.root.dataset.s = s; v.st.textContent = STATUS[s];
+  // このPCのエージェントは裏に残せないので、動いている間は「終了する」、止まったら「閉じる」だけを出す。
+  // 接続先は接続が切れても動いていることがあるので、常に両方を出す
+  const ssh = v.pane.place === 'ssh';
+  v.closeBtn.hidden = !ssh && s !== 'stopped';
+  v.endBtn.hidden = !ssh && s === 'stopped';
   renderSide();
 }
 const lookingAt = (v) => focused === v.pane.id && document.hasFocus();
@@ -275,29 +323,78 @@ function drawCard(v, c) {
 }
 
 /* ---------- サイドバー ---------- */
-function item(s, name, tip, onclick, current) {
-  const b = el('button', { onclick, title: tip }, el('span', { className: 'lamp' }), el('span', { className: 'name', textContent: name }), el('span', { className: 'st', textContent: STATUS[s] }));
-  b.dataset.s = s; if (current) b.setAttribute('aria-current', 'true');
+// 開いているペインと、接続先で動いていてまだ開いていないセッションを、リポジトリごとにまとめる。
+// グループは名前順（分からないものは末尾の「その他」）、中は開いた順 → 未オープンの名前順。定期的な更新で並びが動かないようにする
+const repoOfItem = (x) => x.issue?.repo || x.repo || '';
+const baseName = (repo) => repo.split('/')[1];
+function groups() {
+  const map = new Map();
+  const at = (repo) => {
+    const key = repo.toLowerCase();
+    if (!map.has(key)) map.set(key, { repo, panes: [], rest: [] });
+    return map.get(key);
+  };
+  for (const p of state.panes) at(repoOfItem(p)).panes.push(p);
+  for (const h of state.hosts) {
+    const opened = new Set(state.panes.filter((p) => p.place === 'ssh' && p.host === h.target).map((p) => p.tmux));
+    for (const s of remote.get(h.target)?.sessions || []) if (!opened.has(s.name)) at(repoOfItem(s)).rest.push({ h, s });
+  }
+  const list = [...map.values()];
+  for (const g of list) {
+    const same = g.repo && list.filter((o) => o.repo && baseName(o.repo).toLowerCase() === baseName(g.repo).toLowerCase()).length > 1;
+    g.name = !g.repo ? 'その他' : same ? g.repo : baseName(g.repo);
+    g.rest.sort((a, b) => a.s.name.localeCompare(b.s.name) || a.h.target.localeCompare(b.h.target));
+  }
+  return list.sort((a, b) => !a.repo - !b.repo || a.name.localeCompare(b.name));
+}
+const orderedPanes = () => groups().flatMap((g) => g.panes);
+// 見出しにリポジトリ名が出るので、自動で付けた名前からは省く
+function shortName(title, repo) {
+  if (!repo) return title;
+  const base = baseName(repo);
+  if (title.startsWith(`${base} · `)) return title.slice(base.length + 3);
+  const m = title.match(/^(#\d+) (.+)$/);
+  return m && m[2] === base ? m[1] : title;
+}
+function item({ status, name, device, tip, onclick, current }) {
+  const b = el('button', { onclick, title: tip }, el('span', { className: 'lamp' }), el('span', { className: 'name', textContent: name }),
+    el('span', { className: 'meta' }, el('span', { className: 'dev', textContent: device }), el('span', { className: 'st', textContent: STATUS[status] })));
+  b.dataset.s = status; if (current) b.setAttribute('aria-current', 'true');
   return el('li', {}, b);
+}
+function paneItem(p, repo) {
+  const v = views.get(p.id);
+  const li = item({ status: v.status, name: shortName(p.title, repo), device: deviceOf(p), tip: `${p.title}\n${placeText(p)}`, onclick: () => focusPane(p.id), current: p.id === focused });
+  li.firstChild.dataset.pane = p.id;
+  return li;
+}
+function restItem({ h, s }) {
+  const name = s.issue ? `#${s.issue.number}` : s.name;
+  const tip = `${s.name}\n${s.issue ? `IssueDeck ${s.issue.repo}#${s.issue.number}\n` : ''}${s.path}\n押すと開きます`;
+  const li = item({ status: classify(s.tail.join('\n')), name, device: h.name, tip, onclick: () => openRemote(h, s) });
+  li.firstChild.classList.add('closed');
+  li.firstChild.dataset.tmux = s.name;
+  return li;
+}
+function hostRow(h) {
+  const r = remote.get(h.target) || {};
+  const row = el('div', { className: 'host' }, el('span', { className: 'name', textContent: h.name, title: h.target }),
+    el('button', { className: 'quiet', textContent: '更新', onclick: () => refreshHost(h.target) }),
+    el('button', { className: 'quiet', textContent: '削除', onclick: () => removeHost(h) }));
+  const note = r.error ? el('p', { className: 'note bad', textContent: `接続できません: ${r.error}` })
+    : !r.sessions ? el('p', { className: 'note', textContent: '確認しています…' }) : '';
+  return el('div', {}, row, note);
 }
 let sideQueued = false;
 function renderSide() { if (!sideQueued) { sideQueued = true; requestAnimationFrame(() => { sideQueued = false; drawSide(); }); } }
 function drawSide() {
   const vs = state.panes.map((p) => views.get(p.id)).filter(Boolean);
-  $('#open-list').replaceChildren(...(vs.length ? vs.map((v) => item(v.status, v.pane.title, placeText(v.pane), () => focusPane(v.pane.id), v.pane.id === focused)) : [el('li', { className: 'note', textContent: 'なし' })]));
-
-  $('#hosts').replaceChildren(...state.hosts.map((h) => {
-    const r = remote.get(h.target) || {};
-    const opened = new Set(state.panes.filter((p) => p.place === 'ssh' && p.host === h.target).map((p) => p.tmux));
-    const rest = (r.sessions || []).filter((s) => !opened.has(s.name));
-    const body = r.error ? el('p', { className: 'note bad', textContent: `接続できません: ${r.error}` })
-      : !r.sessions ? el('p', { className: 'note', textContent: '確認しています…' })
-      : !rest.length ? el('p', { className: 'note', textContent: r.sessions.length ? 'すべて開いています' : '動いているセッションはありません' })
-      : el('ul', { className: 'list' }, ...rest.map((s) => item(classify(s.tail.join('\n')), s.name, s.issue ? `IssueDeck ${s.issue.repo}#${s.issue.number}\n${s.path}` : s.path, () => openRemote(h, s))));
-    return el('section', {}, el('div', { className: 'host-head' }, el('h2', { textContent: `${h.name}で動作中`, title: h.target }),
-      el('button', { className: 'quiet', textContent: '更新', onclick: () => refreshHost(h.target) }),
-      el('button', { className: 'quiet', textContent: '削除', onclick: () => removeHost(h) })), body);
-  }));
+  const gs = groups();
+  $('#session-list').replaceChildren(...(gs.length ? gs.map((g) => el('section', { className: 'group' },
+    el('h2', { textContent: g.name, title: g.repo || 'リポジトリが分からないもの' }),
+    el('ul', { className: 'list' }, ...g.panes.filter((p) => views.has(p.id)).map((p) => paneItem(p, g.repo)), ...g.rest.map(restItem)),
+  )) : [el('p', { className: 'note', textContent: '開いているエージェントはありません' })]));
+  $('#hosts').replaceChildren(...(state.hosts.length ? [el('h2', { textContent: '接続先' }), ...state.hosts.map(hostRow)] : []));
 
   const c = (s) => vs.filter((v) => v.status === s).length;
   const sum = $('#summary'); sum.replaceChildren();
@@ -309,7 +406,7 @@ function drawSide() {
   if (!$('#cast').hidden) drawTargets();
 }
 function openRemote(h, s) {
-  addPane({ id: crypto.randomUUID(), title: s.issue ? `#${s.issue.number} ${s.issue.repo.split('/')[1]}` : s.name, agent: 'shell', place: 'ssh', host: h.target, dir: s.path, tmux: s.name, attach: true, ...(s.issue ? { issue: s.issue } : {}) });
+  addPane({ id: crypto.randomUUID(), title: s.issue ? `#${s.issue.number} ${s.issue.repo.split('/')[1]}` : s.name, agent: 'shell', place: 'ssh', host: h.target, dir: s.path, tmux: s.name, attach: true, ...(s.issue ? { issue: s.issue } : {}), ...(s.repo ? { repo: s.repo } : {}) });
 }
 async function refreshHost(target) {
   const r = remote.get(target) || {};
@@ -317,6 +414,9 @@ async function refreshHost(target) {
   remote.set(target, { ...r, loading: true });
   const res = await bridge.listRemote(target);
   remote.set(target, res);
+  for (const s of res.sessions || []) {
+    for (const p of state.panes) if (p.place === 'ssh' && p.host === target && p.tmux === s.name) setRepo(p, s.repo);
+  }
   renderSide();
 }
 async function removeHost(h) {
@@ -349,10 +449,8 @@ function plan(id) {
     return { dir: j(root, name), prep: 'mkdir', label: name };
   }
   if (mode === 'repo') {
-    const raw = $('#f-repo').value;
-    if (!raw.trim()) return { error: 'リポジトリを「owner/repo」の形で入力してください。' };
-    const repo = repoOf(raw);
-    if (!repo) return { error: '「owner/repo」か GitHub の URL で入力してください。' };
+    const repo = chosenRepo();
+    if (!repo) return { error: $('#f-repo').value.trim() ? '一覧から選ぶか、「owner/repo」か GitHub の URL を入力してください。' : 'リポジトリを選ぶか、「owner/repo」の形で入力してください。' };
     const name = repo.split('/')[1];
     // SSH 接続先は IssueDeck と同じ ~/apps/<repo> を本体にし、作業は必ず別の worktree で行う
     const base = ssh ? `~/apps/${name}` : j(root, 'repos', name);
@@ -361,6 +459,104 @@ function plan(id) {
   const dir = $('#f-dir').value.trim().replace(/^"(.*)"$/, '$1');
   return { dir, label: dir.split(/[\\/]/).filter((x) => x && x !== '~').pop() };
 }
+
+/* ---------- リポジトリの選択肢 ---------- */
+const repoLists = new Map(); // 動かす場所 -> { repos, reason, error, loading }。アプリを開いている間だけ持つ
+let picked = null; // クリックか ↑↓ で選んだもの。打ち直すと消える
+async function loadRepos(place, again) {
+  const cur = repoLists.get(place);
+  if (cur?.loading || (cur && !again)) return;
+  repoLists.set(place, { repos: cur?.repos, loading: true });
+  let res;
+  try { res = await bridge.listRepos(place === 'local' ? null : place); } catch (e) { res = { reason: 'other', error: cleanErr(e) }; }
+  repoLists.set(place, res);
+  if ($('#dlg-new').open && $('#f-place').value === place) syncNew();
+}
+const needle = () => { const q = $('#f-repo').value.trim(); return (repoOf(q) || q).toLowerCase(); };
+// 一覧に出す行。最近使ったものを先頭に、残りは更新が新しい順（取得した順）
+function repoRows() {
+  const list = repoLists.get($('#f-place').value)?.repos || [], n = needle();
+  const hit = (name) => name.toLowerCase().includes(n);
+  const known = new Map(list.map((r) => [r.name, r]));
+  const recent = state.recentRepos.filter(hit).slice(0, n ? undefined : 5);
+  const rows = [...recent.map((name) => ({ name, ...known.get(name), group: '最近使った' })),
+    ...list.filter((r) => hit(r.name) && !recent.includes(r.name)).map((r) => ({ ...r, group: 'すべて（更新が新しい順）' }))];
+  // 打った owner/repo が一覧に無いときは、そのまま使う行を足す（他人の公開リポジトリなど）
+  const typed = repoOf($('#f-repo').value);
+  if (typed && !rows.some((r) => r.name.toLowerCase() === typed.toLowerCase())) {
+    const row = { name: typed, group: '入力したまま使う', typed: true };
+    if (/^https:/.test($('#f-repo').value.trim())) rows.unshift(row); else rows.push(row);
+  }
+  return rows;
+}
+// 追加されるリポジトリ。一覧で印の付いている行と必ず一致させる
+function chosenRepo(rows = repoRows()) {
+  if (picked && rows.some((r) => r.name === picked)) return picked;
+  const n = needle();
+  // 打ちかけの「owner/re」より、一覧の候補を先にする（足した行を使うには、その行を選ぶ）
+  return (rows.find((r) => !r.typed && r.name.toLowerCase() === n) || rows[0])?.name || null;
+}
+const age = (iso) => {
+  const h = (Date.now() - Date.parse(iso)) / 3600000;
+  if (Number.isNaN(h)) return '';
+  if (h < 24) return h < 1 ? '1時間以内' : `${Math.floor(h)}時間前`;
+  const d = Math.floor(h / 24);
+  return d < 7 ? `${d}日前` : d < 30 ? `${Math.floor(d / 7)}週間前` : d < 365 ? `${Math.floor(d / 30)}か月前` : `${Math.floor(d / 365)}年前`;
+};
+function repoName(name) {
+  const cut = name.indexOf('/') + 1, n = needle(), at = n ? name.toLowerCase().indexOf(n) : -1;
+  // 持ち主の部分は薄く、打った文字は色を付ける
+  const part = (from, to) => {
+    const a = Math.max(from, at), b = Math.min(to, at + n.length);
+    return at < 0 || a >= b ? [name.slice(from, to)] : [name.slice(from, a), el('b', { textContent: name.slice(a, b) }), name.slice(b, to)];
+  };
+  return el('span', { className: 'name', title: name }, el('i', {}, ...part(0, cut)), ...part(cut, name.length));
+}
+function repoMessage(r) {
+  const place = $('#f-place').value === 'local' ? 'このPC' : hostName($('#f-place').value);
+  if (r.loading) return [`${place} からリポジトリの一覧を読んでいます…`];
+  if (r.reason) {
+    const why = r.reason === 'nogh' ? `${place} に GitHub CLI（gh）を入れてログインすると、ここから選べます。`
+      : r.reason === 'auth' ? `${place} で GitHub CLI（gh）にログインすると、ここから選べます。`
+      : '時間をおいて「読み直す」を押してください。';
+    return [`一覧を取れませんでした。${why}「owner/repo」か URL を入力しても追加できます。`, r.error ? el('small', { textContent: r.error }) : ''];
+  }
+  if (!repoRows().length) return ['当てはまるリポジトリがありません。「owner/repo」か URL を入力してください。'];
+  return null;
+}
+function drawRepos() {
+  const r = repoLists.get($('#f-place').value) || {};
+  const rows = repoRows(), sel = chosenRepo(rows), items = [];
+  let group, current;
+  for (const [i, row] of rows.entries()) {
+    if (row.group !== group) items.push(el('li', { className: 'grp', role: 'presentation', textContent: group = row.group }));
+    const li = el('li', { id: `repo-${i}`, role: 'option' }, repoName(row.name),
+      row.private ? el('span', { className: 'tag', textContent: '非公開' }) : '',
+      row.pushedAt ? el('span', { className: 'age', textContent: age(row.pushedAt) }) : '');
+    li.setAttribute('aria-selected', row.name === sel);
+    li.onmousedown = (e) => e.preventDefault(); // 入力欄から焦点を移さない
+    li.onclick = () => { picked = row.name; $('#new-error').textContent = ''; syncNew(); };
+    if (row.name === sel) current = li;
+    items.push(li);
+  }
+  const msg = repoMessage(r);
+  if (msg) items.push(el('li', { className: 'msg', role: 'presentation' }, ...msg));
+  const box = $('#repo-list'), top = box.scrollTop;
+  box.replaceChildren(...items);
+  box.scrollTop = top;
+  $('#f-repo').setAttribute('aria-activedescendant', current?.id || '');
+  $('#f-repo-reload').disabled = !!r.loading;
+}
+$('#f-repo').onkeydown = (e) => {
+  if (e.isComposing || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+  e.preventDefault();
+  const rows = repoRows(); if (!rows.length) return;
+  const i = rows.findIndex((r) => r.name === chosenRepo(rows));
+  picked = rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))].name;
+  syncNew();
+  $('#repo-list [aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
+};
+$('#f-repo-reload').onclick = () => { loadRepos($('#f-place').value, true); syncNew(); };
 
 function syncNew() {
   const place = $('#f-place').value, ssh = place !== 'local', mode = modeVal();
@@ -371,7 +567,7 @@ function syncNew() {
   $('#f-pick').hidden = ssh;
   $('#f-dir').placeholder = ssh ? '~/apps/project' : home;
   $('#recent').replaceChildren(...state.recent.filter((r) => r.place === place).map((r) => el('option', { value: r.dir })));
-  $('#recent-repos').replaceChildren(...state.recentRepos.map((r) => el('option', { value: r })));
+  if (mode === 'repo') { loadRepos(place); drawRepos(); }
   const w = $('#f-where'), p = plan('00000000');
   const code = (t) => el('b', { textContent: t });
   if (p.error) w.replaceChildren();
@@ -386,12 +582,14 @@ function openNew() {
   if (last.place && [...$('#f-place').options].some((o) => o.value === last.place)) $('#f-place').value = last.place;
   for (const [name, v] of [['agent', last.agent], ['mode', last.mode]]) { const r = v && $(`input[name=${name}][value=${v}]`); if (r) r.checked = true; }
   $('#f-name').value = ''; $('#f-repo').value = ''; $('#new-error').textContent = '';
+  picked = null; $('#repo-list').scrollTop = 0;
+  for (const [k, v] of repoLists) if (v.reason) repoLists.delete(k); // 前回取れなかった場所は、開き直したら読み直す
   $('#f-dir').value = state.recent.find((r) => r.place === $('#f-place').value)?.dir || '';
   syncNew(); $('#dlg-new').showModal();
 }
-$('#f-place').onchange = () => { $('#f-dir').value = state.recent.find((r) => r.place === $('#f-place').value)?.dir || ''; syncNew(); };
+$('#f-place').onchange = () => { picked = null; $('#f-dir').value = state.recent.find((r) => r.place === $('#f-place').value)?.dir || ''; syncNew(); };
 $('#f-agent').onchange = $('#f-mode').onchange = syncNew;
-for (const f of ['#f-name', '#f-repo', '#f-dir']) $(f).oninput = () => { $('#new-error').textContent = ''; syncNew(); };
+for (const f of ['#f-name', '#f-repo', '#f-dir']) $(f).oninput = () => { if (f === '#f-repo') { picked = null; $('#repo-list').scrollTop = 0; } $('#new-error').textContent = ''; syncNew(); };
 $('#f-pick').onclick = async () => { const d = await bridge.pickDir($('#f-dir').value); if (d) { $('#f-dir').value = d; syncNew(); } };
 $('#dlg-new form').onsubmit = (e) => {
   e.preventDefault();
@@ -432,23 +630,47 @@ function drawTargets() {
 function toggleCast() {
   const c = $('#cast');
   if (!state.panes.length) return;
+  // IssueDeck の後ろに隠れている間は、開閉ではなく必ず表に出す
+  if (!$('#deck').hidden) { closeDeck(); c.hidden = true; }
   c.hidden = !c.hidden; $('#cast-toggle').setAttribute('aria-pressed', !c.hidden);
   if (!c.hidden) { drawTargets(); $('#cast-text').focus(); }
 }
 $('#cast-toggle').onclick = toggleCast;
 $('#cast-text').onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey && !e.isComposing) { e.preventDefault(); $('#cast').requestSubmit(); } };
-$('#cast').onsubmit = (e) => {
+let castFiles = [];
+function drawCastFiles() {
+  $('#cast-files').replaceChildren(...castFiles.map((file) => el('span', { className: 'chip' }, file.name,
+    el('button', { type: 'button', className: 'quiet', textContent: '×', title: `${file.name} を外す`, ariaLabel: `${file.name} を外す`,
+      onclick: () => { castFiles = castFiles.filter((x) => x !== file); drawCastFiles(); } }))));
+}
+function addCastFiles(files) {
+  $('#cast-error').textContent = files.some(tooBig) ? '20MB より大きいファイルは添付できません。' : '';
+  castFiles.push(...files.filter((f) => !tooBig(f)));
+  drawCastFiles();
+}
+let casting = false;
+$('#cast').onsubmit = async (e) => {
   e.preventDefault();
-  const text = $('#cast-text').value.trim(); if (!text) return;
-  const ids = [...document.querySelectorAll('#cast-targets input:checked:not(:disabled)')].map((c) => c.dataset.id);
-  if (!ids.length) return;
-  for (const id of ids) {
-    const v = views.get(id);
-    v.term.paste(text);
-    // 貼り付けの処理が終わる前の Enter は改行扱いになるCLIがあるため少し待つ
-    setTimeout(() => { if (v.running) bridge.write(id, '\r'); }, 250);
-  }
-  $('#cast-text').value = '';
+  const text = $('#cast-text').value.trim(), files = [...castFiles];
+  if (casting || (!text && !files.length)) return;
+  const targets = [...document.querySelectorAll('#cast-targets input:checked:not(:disabled)')].map((c) => views.get(c.dataset.id));
+  if (!targets.length) return;
+  casting = true; $('#cast button[type=submit]').disabled = true;
+  $('#cast-error').textContent = '';
+  try {
+    // 添付は接続先ごとに保存する。どこかで失敗したら、二重送信にならないようどこにも送らない
+    const paths = files.length ? await Promise.all(targets.map((v) => saveFiles(v.pane, files).catch((err) => { throw new Error(`${v.pane.title}: ${cleanErr(err)}`); }))) : [];
+    targets.forEach((v, i) => {
+      if (!v.running) return;
+      // 貼り付けをまとめて受け取れない画面では、改行がそのまま実行になるので空白でつなぐ
+      v.term.paste([text, paths[i]].filter(Boolean).join(v.term.modes.bracketedPasteMode ? '\n' : ' '));
+      // 貼り付けの処理が終わる前の Enter は改行扱いになるCLIがあるため少し待つ
+      setTimeout(() => { if (v.running) bridge.write(v.pane.id, '\r'); }, 250);
+    });
+    if ($('#cast-text').value.trim() === text) $('#cast-text').value = '';
+    castFiles = castFiles.filter((f) => !files.includes(f)); drawCastFiles();
+  } catch (err) { $('#cast-error').textContent = `送れませんでした。${cleanErr(err)}`; }
+  casting = false; $('#cast button[type=submit]').disabled = false;
 };
 
 /* ---------- IssueDeck の枠 ----------
@@ -503,6 +725,65 @@ $('#deck-reload').onclick = () => { $('#deck-msg').textContent = ''; deckLayout(
 $('#deck-ext').onclick = () => bridge.deckNav('external');
 $('#deck-where').onclick = async () => { if (await askDeckUrl()) openDeck(); };
 
+/* ---------- コピーと貼り付け ---------- */
+// 端末の中のプログラム（tmux のコピーなど）からのコピー（OSC 52）。クリップボードの読み取りには応じない
+function copyFromTerm(data) {
+  const b64 = data.slice(data.indexOf(';') + 1);
+  if (b64 && b64 !== '?' && b64.length < 1 << 20) {
+    try { bridge.copy(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))); } catch { /* 形式が違えば何もしない */ }
+  }
+  return true;
+}
+const viewAt = (node) => [...views.values()].find((v) => v.box.contains(node));
+window.addEventListener('contextmenu', (e) => {
+  e.preventDefault(); e.stopPropagation();
+  const v = viewAt(e.target);
+  if (v) {
+    if (v.term.hasSelection()) return copySelection(v);
+    v.term.focus(); return bridge.paste();
+  }
+  const field = e.target.closest?.('textarea, input:not([type=radio]):not([type=checkbox])');
+  if (field) {
+    const sel = field.value.slice(field.selectionStart, field.selectionEnd);
+    if (sel) return bridge.copy(sel);
+    field.focus(); return bridge.paste();
+  }
+  const sel = String(getSelection());
+  if (sel) bridge.copy(sel);
+}, true);
+// 画像やファイルの貼り付け。文字があるときは、これまでどおり文字として貼る
+window.addEventListener('paste', (e) => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length || e.clipboardData.getData('text/plain')) return;
+  const v = viewAt(e.target), cast = $('#cast').contains(e.target);
+  if (!v && !cast) return;
+  e.preventDefault(); e.stopPropagation();
+  if (v) pasteFiles(v, files); else addCastFiles(files);
+}, true);
+const tooBig = (f) => f.size > 20 * 1024 * 1024;
+async function saveFiles(pane, files) {
+  const paths = [];
+  for (const f of files) paths.push(await bridge.saveFile(pane, f.name, new Uint8Array(await f.arrayBuffer())));
+  return paths.join(' ');
+}
+function toast(v, text, bad) {
+  v.toast?.remove(); clearTimeout(v.toastTimer);
+  if (!text) return;
+  v.toast = el('p', { className: bad ? 'toast bad' : 'toast', textContent: text, role: bad ? 'alert' : 'status' });
+  v.root.append(v.toast);
+  if (bad) v.toastTimer = setTimeout(() => toast(v), 8000);
+}
+async function pasteFiles(v, files) {
+  if (!v.running) return;
+  if (files.some(tooBig)) return toast(v, '20MB より大きいファイルは貼り付けられません。', true);
+  toast(v, '添付を保存しています…');
+  try {
+    const paths = await saveFiles(v.pane, files);
+    toast(v);
+    if (v.running && views.get(v.pane.id) === v) v.term.paste(`${paths} `);
+  } catch (err) { toast(v, `貼り付けられませんでした: ${cleanErr(err)}`, true); }
+}
+
 /* ---------- キー操作・表示設定 ---------- */
 function shortcut(e) {
   if (e.isComposing || !e.ctrlKey || e.altKey) return false;
@@ -510,21 +791,26 @@ function shortcut(e) {
     const f = { KeyN: openNew, KeyB: toggleCast, KeyD: toggleDeck }[e.code];
     if (f) { f(); return true; }
   }
+  // 切り替えは開いているものだけを、右の一覧の並び順で
   if (e.key === 'Tab' && state.panes.length) {
-    const i = state.panes.findIndex((p) => p.id === focused), n = state.panes.length;
-    focusPane(state.panes[(i + (e.shiftKey ? n - 1 : 1) + n) % n].id); return true;
+    const list = orderedPanes(), i = list.findIndex((p) => p.id === focused), n = list.length;
+    focusPane(list[(i + (e.shiftKey ? n - 1 : 1) + n) % n].id); return true;
   }
-  if (!e.shiftKey && /^Digit[1-9]$/.test(e.code)) { const p = state.panes[Number(e.code[5]) - 1]; if (p) focusPane(p.id); return true; }
+  if (!e.shiftKey && /^Digit[1-9]$/.test(e.code)) { const p = orderedPanes()[Number(e.code[5]) - 1]; if (p) focusPane(p.id); return true; }
   return false;
 }
 window.addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
   if (shortcut(e)) { e.preventDefault(); e.stopPropagation(); }
 }, true);
+function copySelection(v) { bridge.copy(v.term.getSelection()); v.term.clearSelection(); }
 function keyInTerm(e, v) {
   if (e.type !== 'keydown') return !(e.key === 'Enter' && e.shiftKey);
-  if (e.ctrlKey && !e.altKey && e.code === 'KeyC' && v.term.hasSelection()) { bridge.copy(v.term.getSelection()); v.term.clearSelection(); e.preventDefault(); return false; }
-  if (e.ctrlKey && !e.altKey && e.code === 'KeyV') return false; // ブラウザ標準の貼り付けに任せる
+  if (e.ctrlKey && !e.altKey && e.code === 'KeyC' && (e.shiftKey || v.term.hasSelection())) { if (v.term.hasSelection()) copySelection(v); e.preventDefault(); return false; }
+  if (e.ctrlKey && !e.altKey && e.code === 'KeyV') {
+    if (e.shiftKey) { e.preventDefault(); bridge.paste(); }
+    return false; // Ctrl+V はブラウザ標準の貼り付けに任せる
+  }
   if (e.key === 'Enter' && e.shiftKey && !e.isComposing) { e.preventDefault(); if (v.running) bridge.write(v.pane.id, '\n'); return false; }
   return true;
 }
@@ -573,7 +859,7 @@ $('#update').onclick = async () => {
   if (state.rightWidth) setRightWidth(state.rightWidth);
   for (const p of state.panes) mount(p);
   layout();
-  if (state.panes[0]) focusPane(state.panes[0].id);
+  if (state.panes.length) focusPane(orderedPanes()[0].id);
   await new Promise((f) => setTimeout(f, 100)); // 配置が決まってから端末サイズを測る
   for (const p of state.panes) start(p, !!p.started);
   for (const h of state.hosts) refreshHost(h.target);

@@ -11,13 +11,14 @@ const { start, stop } = require('./preview');
   const page = await b.newPage({ viewport: { width: 1500, height: 920 }, deviceScaleFactor: 2 });
   page.on('pageerror', (e) => errors.push(e.message)); page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto(`http://127.0.0.1:${port}/`);
-  await page.waitForSelector('.pane[data-s=done]', { timeout: 15000 });
-  for (const s of ['waiting', 'busy', 'idle', 'stopped']) await page.waitForSelector(`.pane[data-s=${s}]`);
+  await page.waitForSelector('.pane[data-s=done]', { state: 'attached', timeout: 15000 });
+  for (const s of ['waiting', 'busy', 'idle', 'stopped']) await page.waitForSelector(`.pane[data-s=${s}]`, { state: 'attached' });
   await page.screenshot({ path: path.join(out, 'main.png') });
   await page.click('#new'); await page.screenshot({ path: path.join(out, 'dialog.png') });
+  await page.locator('input[value=repo] + span').click(); await page.waitForSelector('#repo-list [role=option]'); await page.screenshot({ path: path.join(out, 'repos.png') });
   await page.goto(`http://127.0.0.1:${port}/?empty`); await page.waitForSelector('#empty:not([hidden])'); await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, 'empty.png') });
   await b.close(); stop();
   if (errors.length) { console.error(errors.join('\n')); process.exit(1); }
-  console.log('shots/ に保存しました: main.png dialog.png empty.png');
+  console.log('shots/ に保存しました: main.png dialog.png repos.png empty.png');
 })().catch((e) => { console.error(e); process.exit(1); });

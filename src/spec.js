@@ -48,6 +48,35 @@ function repoOf(s) {
 }
 const cloneUrl = (repo) => `https://github.com/${repo}.git`;
 
+// 本体の origin がどのリポジトリを指すか。GitHub でないと分かる形は null
+// SSH は ~/.ssh/config の別名（github-work:owner/repo など）を使えるので、ドットの無いホスト名と github.com-◯◯ も通す
+function originRepo(url) {
+  const u = String(url || '').trim().replace(/\/$/, '').replace(/\.git$/i, '');
+  const https = u.match(/^https:\/\/(?:[^/@]*@)?github\.com\/(.+)$/i);
+  if (https) return repoOf(https[1]);
+  const ssh = u.match(/^ssh:\/\/(?:[^/@]*@)?([^/:]+)(?::\d+)?\/(.+)$/i) || (!u.includes('://') && u.match(/^(?:[^/@:]*@)?([^/:]+):(.+)$/));
+  return ssh && /^(github\.com|ssh\.github\.com|github\.com-[^.]+|[^.]+)$/i.test(ssh[1]) ? repoOf(ssh[2]) : null;
+}
+
+// 同じ名前の本体に持ち主の違うリポジトリが入っていたら止める（GitHub は大文字小文字を区別しない）
+const ORIGIN_HELP = '別のリポジトリを使うには、このフォルダを移してから起動してください（このフォルダから作った作業用コピーは使えなくなります）。';
+function checkOrigin(url, repo, base) {
+  if (originRepo(url)?.toLowerCase() === repo.toLowerCase()) return;
+  const shown = String(url || '').trim().replace(/\/\/[^/@]*@/, '//') || 'なし'; // URL に埋め込まれた認証情報は出さない
+  throw new Error(`本体のフォルダに、選んだものと違うリポジトリが入っています: ${base}\n選んだリポジトリ: ${repo}\n入っているもの（origin）: ${shown}\n${ORIGIN_HELP}`);
+}
+
+// 接続先用の同じ検査（originRepo と判定をそろえる）。引数: 本体の場所、選んだリポジトリ
+const ORIGIN_CHECK_SH = [
+  'toban_origin() { u=$(git -C "$1" config --get remote.origin.url 2>/dev/null)',
+  `n=$(printf '%s' "$u" | tr 'A-Z' 'a-z'); n=\${n%/}; n=\${n%.git}; h=; r=`,
+  'case $n in https://*) r=${n#https://}; h=${r%%/*}; h=${h#*@}; r=${r#*/}; [ "$h" = github.com ] || r= ;; *) case $n in ssh://*) r=${n#ssh://}; h=${r%%/*}; h=${h#*@}; h=${h%:*}; r=${r#*/} ;; *://*) ;; *:*) h=${n%%:*}; h=${h#*@}; r=${n#*:} ;; esac; case $h in github.com|ssh.github.com) ;; github.com-*) case ${h#github.com-} in *.*) r= ;; esac ;; *.*|*/*) r= ;; esac ;; esac',
+  `[ "$r" = "$(printf '%s' "$2" | tr 'A-Z' 'a-z')" ] && return 0`,
+  `u=$(printf '%s' "$u" | sed 's#//[^/@]*@#//#')`,
+  `printf '%s\\n' "本体のフォルダに、選んだものと違うリポジトリが入っています: $1" "選んだリポジトリ: $2" "入っているもの（origin）: \${u:-なし}" ${sq(ORIGIN_HELP)}`,
+  'return 1; }',
+].join('; ');
+
 // 作業フォルダの準備（初回だけ効く。フォルダがあれば何もしない）
 // worktree の元になる本体は「<worktree の親>-worktrees」の "-worktrees" を除いた場所に置く
 //   例: ~/apps/foo-worktrees/toban-1a2b3c4d の本体は ~/apps/foo（IssueDeck と同じ並び）
@@ -56,6 +85,7 @@ function worktreeSteps(p, base) {
   if (!repo) throw new Error(`リポジトリの形式が正しくありません: ${p.repo || '(未入力)'}（例: guchi-apps/agent-toban）`);
   return [
     { git: ['clone', cloneUrl(repo), base], unlessExists: '.git' },
+    { git: ['-C', base, 'config', '--get', 'remote.origin.url'], originMustBe: repo },
     { git: ['-C', base, 'fetch', '-q', 'origin'] },
     { git: ['-C', base, 'remote', 'set-head', 'origin', '-a'], optional: true },
     { git: ['-C', base, 'worktree', 'add', '-q', '--detach', p.dir, 'origin/HEAD'] },
@@ -82,11 +112,12 @@ function remotePrep(p) {
   if (p.prep !== 'worktree') throw new Error(`不明な準備です: ${p.prep}`);
   const base = worktreeBase(p.dir, (d) => d.replace(/\/+[^/]*\/*$/, ''));
   const steps = worktreeSteps(p, '@@BASE').map((s) => {
+    if (s.originMustBe) return `toban_origin ${remoteDir(base)} ${sq(s.originMustBe)}`;
     const cmd = 'git ' + s.git.map((a) => (a === '@@BASE' ? remoteDir(base) : a === p.dir ? dir : sq(a))).join(' ');
     if (s.unlessExists) return `{ [ -e ${remoteDir(base)}/${s.unlessExists} ] || ${cmd}; }`;
     return s.optional ? `{ ${cmd} >/dev/null 2>&1; true; }` : cmd;
   });
-  return `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin; if [ ! -e ${dir} ]; then echo 'リポジトリを準備しています…'; ${steps.join(' && ')} || { echo 'リポジトリの準備に失敗しました。上のメッセージを確認してください。'; false; }; fi`;
+  return `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin; ${ORIGIN_CHECK_SH}; if [ ! -e ${dir} ]; then echo 'リポジトリを準備しています…'; ${steps.join(' && ')} || { echo 'リポジトリの準備に失敗しました。上のメッセージを確認してください。'; false; }; fi`;
 }
 
 function buildLaunch(p, { platform = process.platform, resume = false } = {}) {
@@ -116,6 +147,27 @@ function buildLaunch(p, { platform = process.platform, resume = false } = {}) {
   return cmd ? { file: 'bash', args: ['-lc', cmd] } : { file: 'bash', args: ['-l'] };
 }
 
+// 自分が使える GitHub リポジトリの一覧を、GitHub CLI のログインで取る（このPCは引数で、接続先は sh で同じことをする）
+const REPO_ENDPOINT = 'user/repos?per_page=100&sort=pushed';
+const REPO_JQ = '.[] | select(.archived | not) | [.full_name, .private, .pushed_at] | @tsv';
+const REPO_LIST_ARGS = ['api', '--paginate', REPO_ENDPOINT, '--jq', REPO_JQ];
+const REPO_LIST_SCRIPT = `PATH=$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin
+command -v gh >/dev/null 2>&1 || { echo '@@NOGH'; exit 0; }
+gh ${REPO_LIST_ARGS.map(sq).join(' ')} </dev/null || exit
+echo '@@END'
+`;
+
+// 1行 = "owner/repo<TAB>非公開か<TAB>最後に push した日時"。想定外の行は捨てる
+function parseRepos(out) {
+  const list = [];
+  for (const line of String(out || '').split(/\r?\n/)) {
+    const [name, priv, pushedAt] = line.split('\t');
+    if (priv === undefined || repoOf(name) !== name) continue;
+    list.push({ name, private: priv === 'true', pushedAt: pushedAt || '' });
+  }
+  return list;
+}
+
 // 接続先の tmux セッション一覧と、それぞれの画面末尾を1回の ssh で取る。標準入力で sh に渡す
 const LIST_SCRIPT = `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin
 command -v tmux >/dev/null 2>&1 || { echo '@@NOTMUX'; exit 0; }
@@ -127,13 +179,30 @@ done
 echo '@@END'
 `;
 
+// 接続先のセッションを終了する（標準入力で sh に渡す）。もう無ければ成功扱い。
+// tmux が見つからないときは、止まったと誤解させないよう失敗にする
+function endSessionScript(name) {
+  if (!TMUX_RE.test(name || '')) throw new Error(`tmux のセッション名に使えない文字があります: ${name}`);
+  const t = sq('=' + name);
+  return `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin
+command -v tmux >/dev/null 2>&1 || { echo '接続先に tmux が見つかりません。' >&2; exit 1; }
+tmux -u has-session -t ${t} 2>/dev/null || exit 0
+tmux -u kill-session -t ${t}
+`;
+}
+
 // IssueDeck が起こしたセッション（tmux 名が "<repo>-issue-<番号>"）なら、どの Issue かを返す。
 // owner は tmux の名前に無いので、作業フォルダの origin から取る
 function issueOf(name, originUrl) {
   const n = String(name || '').match(/-issue-([1-9]\d{0,8})$/);
-  const m = String(originUrl || '').trim().match(/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/);
-  const repo = m && repoOf(m[1]);
+  const repo = githubRepo(originUrl);
   return n && repo ? { repo, number: Number(n[1]) } : null;
+}
+
+// git の origin が GitHub なら "owner/repo"。それ以外は null
+function githubRepo(originUrl) {
+  const m = String(originUrl || '').trim().match(/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/);
+  return (m && repoOf(m[1])) || null;
 }
 
 function parseSessions(out) {
@@ -147,7 +216,8 @@ function parseSessions(out) {
       list.push({ name, activity: Number(activity) || 0, path: path.join('|'), tail: [] });
     } else if (line.startsWith('@@O|') && list.length) {
       const s = list[list.length - 1];
-      const issue = issueOf(s.name, line.slice(4));
+      const repo = githubRepo(line.slice(4)), issue = issueOf(s.name, line.slice(4));
+      if (repo) s.repo = repo;
       if (issue) s.issue = issue;
     } else if (list.length) list[list.length - 1].tail.push(line);
   }
@@ -208,4 +278,24 @@ function transcriptScript({ sessionId, dir } = {}) {
 }
 const TRANSCRIPT_BYTES = 512 * 1024;
 
-module.exports = { issueOf, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+/* ---------- 貼り付けた画像・ファイルの保存 ---------- */
+// このアプリが作ったファイルだけを消せるよう、名前は必ず PASTE_PREFIX で始める。
+// パスをそのまま端末へ貼るので、空白や記号は名前に残さない
+const PASTE_PREFIX = 'toban-paste-';
+const PASTE_NAME_RE = /^toban-paste-[A-Za-z0-9_-]+(\.[A-Za-z0-9]+)?$/;
+const PASTE_MAX_BYTES = 20 * 1024 * 1024;
+const PASTE_KEEP_DAYS = 7;
+function pasteName(original, unique) {
+  const m = String(original || '').match(/^(.*?)(?:\.([A-Za-z0-9]{1,10}))?$/s);
+  const stem = m[1].replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  return `${PASTE_PREFIX}${unique}${stem ? `-${stem}` : ''}${m[2] ? `.${m[2].toLowerCase()}` : ''}`;
+}
+// 接続先で標準入力の中身を保存し、できたファイルの絶対パスを出すコマンド
+function remoteSaveCommand(name) {
+  if (!PASTE_NAME_RE.test(name)) throw new Error(`保存するファイル名が正しくありません: ${name}`);
+  const script = `umask 077; d="$HOME/.cache/agent-toban"; mkdir -p "$d" || exit 1; find "$d" -type f -name '${PASTE_PREFIX}*' -mtime +${PASTE_KEEP_DAYS} -exec rm -f {} + 2>/dev/null; cat > "$d/${name}" && printf %s "$d/${name}"`;
+  return `sh -c ${sq(script)}`;
+}
+const quotePath = (p) => (/\s/.test(p) ? `"${p}"` : p);
+
+module.exports = { endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
-const { buildLaunch, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE } = require('./spec');
+const { buildLaunch, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript } = require('./spec');
 const { createUpdater } = require('./updater');
 
 if (process.env.AGENT_TOBAN_DATA) app.setPath('userData', process.env.AGENT_TOBAN_DATA);
@@ -85,8 +85,8 @@ ipcMain.handle('store:load', () => ({ data: loadStore(), home: os.homedir(), ver
 ipcMain.handle('store:save', (_e, data) => saveStore(data));
 
 const git = (args) => new Promise((resolve, reject) => {
-  execFile('git', args, { timeout: 10 * 60000, windowsHide: true, maxBuffer: 4 << 20 }, (err, _out, stderr) => {
-    if (!err) return resolve();
+  execFile('git', args, { timeout: 10 * 60000, windowsHide: true, maxBuffer: 4 << 20 }, (err, stdout, stderr) => {
+    if (!err) return resolve(stdout);
     if (err.code === 'ENOENT') return reject(new Error('git が見つかりません。Git for Windows をインストールしてください。'));
     reject(new Error(`git ${args[0] === '-C' ? args[2] : args[0]} に失敗しました:\n${sshError(stderr) || err.message}`));
   });
@@ -101,6 +101,7 @@ async function prepare(id, pane) {
   for (const s of localPrep(pane)) {
     if (s.mkdir) { fs.mkdirSync(s.mkdir, { recursive: true }); continue; }
     if (s.unlessExists && fs.existsSync(path.join(s.git[2], s.unlessExists))) continue;
+    if (s.originMustBe) { checkOrigin(await git(s.git).catch(() => ''), s.originMustBe, s.git[1]); continue; }
     try { await git(s.git); } catch (e) { if (!s.optional) throw e; }
   }
 }
@@ -151,6 +152,49 @@ ipcMain.handle('remote:list', (_e, host) => new Promise((resolve) => {
   child.stdin.end(LIST_SCRIPT);
 }));
 
+// 接続先のセッションを終了する。失敗は { error } で返し、画面側はペインを残す
+ipcMain.handle('remote:end', (_e, host, name) => new Promise((resolve) => {
+  let args, script;
+  try { args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), 'sh -s']; script = endSessionScript(name); } catch (e) { return resolve({ error: e.message }); }
+  const child = execFile(sshPath(), args, { timeout: 20000, windowsHide: true }, (err, _out, stderr) => {
+    resolve(err ? { error: sshError(stderr) || (err.killed ? '応答がありません（20秒で打ち切り）' : err.message) } : {});
+  });
+  child.stdin.on('error', () => {});
+  child.stdin.end(script);
+}));
+
+// 選択肢に出すリポジトリの一覧。host が無ければこのPCの gh、あれば接続先の gh で取る。
+// 取れない理由は reason（nogh / auth / other）で返し、画面が案内を出し分ける
+const repoFailure = (err, stderr) => ({
+  reason: err.code === 4 || /gh auth login|HTTP 401/.test(stderr) ? 'auth' : 'other',
+  error: sshError(stderr) || (err.killed ? '応答がありません（60秒で打ち切り）' : err.message),
+});
+ipcMain.handle('repos:list', (_e, host) => new Promise((resolve) => {
+  const opts = { timeout: 60000, windowsHide: true, maxBuffer: 4 << 20 };
+  if (!host) {
+    execFile('gh', REPO_LIST_ARGS, opts, (err, stdout, stderr) => {
+      if (err) return resolve(err.code === 'ENOENT' ? { reason: 'nogh' } : repoFailure(err, stderr));
+      resolve({ repos: parseRepos(stdout) });
+    });
+    return;
+  }
+  let args;
+  try { args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), 'sh -s']; } catch (e) { return resolve({ reason: 'other', error: e.message }); }
+  const child = execFile(sshPath(), args, opts, (err, stdout, stderr) => {
+    if (err) return resolve(repoFailure(err, stderr));
+    if (stdout.includes('@@NOGH')) return resolve({ reason: 'nogh' });
+    if (!stdout.includes('@@END')) return resolve({ reason: 'other', error: '一覧の取得が途中で切れました。' });
+    resolve({ repos: parseRepos(stdout) });
+  });
+  child.stdin.on('error', () => {});
+  child.stdin.end(REPO_LIST_SCRIPT);
+}));
+
+// このPCの作業フォルダがどのリポジトリのものか（一覧のまとめ先）。git が無い・origin が無ければ null
+ipcMain.handle('repo:of', (_e, dir) => new Promise((resolve) => {
+  execFile('git', ['-C', String(dir), 'config', '--get', 'remote.origin.url'], { timeout: 10000, windowsHide: true }, (err, stdout) => resolve(err ? null : githubRepo(stdout)));
+}));
+
 ipcMain.on('update:check', () => updater.check());
 ipcMain.handle('update:install', () => { updating = updater.install(); return updating; });
 
@@ -190,7 +234,7 @@ ipcMain.handle('transcript:pending', async (_e, pane) => {
 });
 
 /* ---------- IssueDeck の埋め込み ----------
- * 右の枠に IssueDeck を開く。ログインは専用の保存領域（persist:issuedeck）に残る。
+ * 左の画面に IssueDeck を開く。ログインは専用の保存領域（persist:issuedeck）に残る。
  * Toban の画面（renderer）とは別の WebContents で、Toban 側の bridge やファイルには触れない。
  * 新しいウィンドウを開くリンクは既定のブラウザへ回す */
 let deck = null;
@@ -238,6 +282,36 @@ ipcMain.handle('dialog:dir', async (_e, current) => {
   return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.on('clipboard:write', (_e, t) => clipboard.writeText(String(t)));
+ipcMain.on('clipboard:paste', () => win?.webContents.paste());
+
+// 貼り付けた画像・ファイルを、エージェントが動いている側に保存して、端末に貼るパスを返す
+const pasteDir = () => path.join(app.getPath('temp'), 'agent-toban-paste');
+function saveLocal(name, data) {
+  const dir = pasteDir();
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const f of fs.readdirSync(dir).filter((x) => x.startsWith(PASTE_PREFIX))) {
+    try { if (Date.now() - fs.statSync(path.join(dir, f)).mtimeMs > PASTE_KEEP_DAYS * 86400000) fs.unlinkSync(path.join(dir, f)); } catch { /* 消せなければ次の機会に */ }
+  }
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, data, { mode: 0o600 });
+  return file;
+}
+const saveRemote = (host, name, data) => new Promise((resolve, reject) => {
+  const args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), remoteSaveCommand(name)];
+  const child = execFile(sshPath(), args, { timeout: 120000, windowsHide: true }, (err, stdout, stderr) => {
+    if (!err && stdout) return resolve(stdout);
+    reject(new Error(sshError(stderr) || (err?.killed ? '接続先への転送が2分で終わりませんでした。' : err?.message || '接続先に保存できませんでした。')));
+  });
+  child.stdin.on('error', () => {}); // 接続失敗時の EPIPE。原因は stderr で伝える
+  child.stdin.end(data);
+});
+ipcMain.handle('paste:save', async (_e, pane, original, bytes) => {
+  const data = Buffer.from(bytes);
+  if (data.length > PASTE_MAX_BYTES) throw new Error('20MB より大きいファイルは貼り付けられません。');
+  const name = pasteName(original, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  return quotePath(pane.place === 'ssh' ? await saveRemote(pane.host, name, data) : saveLocal(name, data));
+});
+
 ipcMain.on('notify', (_e, id, title, body) => {
   if (!win || win.isFocused()) return;
   win.flashFrame(true);
