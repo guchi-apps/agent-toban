@@ -141,6 +141,7 @@ function focusPane(id, grab = true) {
   const v = views.get(id); if (!v) return;
   focused = id;
   for (const o of views.values()) o.root.classList.toggle('focus', o === v);
+  if (grab && !$('#deck').hidden) closeDeck(); // IssueDeck は左の画面を覆うので、選んだら閉じて見せる
   if (v.status === 'done') setStatus(v, 'idle');
   requestAnimationFrame(() => refit(v)); // 隠れていた端末を、表示されてから測り直す
   if (grab) v.term.focus();
@@ -432,6 +433,8 @@ function drawTargets() {
 function toggleCast() {
   const c = $('#cast');
   if (!state.panes.length) return;
+  // IssueDeck の後ろに隠れている間は、開閉ではなく必ず表に出す
+  if (!$('#deck').hidden) { closeDeck(); c.hidden = true; }
   c.hidden = !c.hidden; $('#cast-toggle').setAttribute('aria-pressed', !c.hidden);
   if (!c.hidden) { drawTargets(); $('#cast-text').focus(); }
 }

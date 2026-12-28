@@ -34,8 +34,9 @@ main { order: 1; display: flex; flex-direction: column; min-width: 0; min-height
 
 #grid { flex: 1; min-height: 0; position: relative; overflow: hidden; }
 /* すべてのペインは常に描画しておき（切替を即時に・端末のちらつき防止）、選んだ1枚だけを前面に重ねて見せる */
-.pane { position: absolute; inset: 12px; display: flex; flex-direction: column; background: var(--screen); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; box-shadow: 0 12px 30px rgb(0 0 0 / .4); z-index: 0; }
-.pane.focus { z-index: 2; border-color: #39414e; }
+.pane { position: absolute; inset: 12px; display: flex; flex-direction: column; background: var(--screen); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; box-shadow: 0 12px 30px rgb(0 0 0 / .4); visibility: hidden; }
+/* 裏のペインは枠や影が漏れず、Tab キーでも届かないように隠す。大きさは保つので端末は測れる */
+.pane.focus { visibility: visible; border-color: #39414e; }
 .pane header { display: flex; align-items: center; gap: 9px; padding: 8px 7px 8px 12px; background: var(--panel2); }
 .pane header .title { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pane header .where { flex: 1; min-width: 0; color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
