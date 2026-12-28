@@ -334,12 +334,15 @@ async function readLocal(target) {
   return { path: file, data: await fs.promises.readFile(file).catch(() => { throw new Error(READ_ERRORS[4]); }) };
 }
 const readRemote = (pane, target) => new Promise((resolve, reject) => {
-  const args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(pane.host), remoteReadCommand(target, pane)];
-  execFile(sshPath(), args, { timeout: 120000, windowsHide: true, encoding: 'buffer', maxBuffer: FILE_MAX_BYTES + 65536 }, (err, stdout, stderr) => {
+  const args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(pane.host), 'sh -s'];
+  const script = remoteReadCommand(target, pane);
+  const child = execFile(sshPath(), args, { timeout: 120000, windowsHide: true, encoding: 'buffer', maxBuffer: FILE_MAX_BYTES + 65536 }, (err, stdout, stderr) => {
     if (err) return reject(new Error((err.code === 2 && stderr.length ? `${READ_ERRORS[2]}\n${sshError(stderr.toString())}` : READ_ERRORS[err.code]) || sshError(stderr.toString()) || (err.killed ? '接続先からの取得が2分で終わりませんでした。' : err.message)));
     const nl = stdout.indexOf(10);
     resolve({ path: stdout.subarray(0, nl).toString(), data: stdout.subarray(nl + 1) });
   });
+  child.stdin.on('error', () => {}); // 接続失敗時の EPIPE。原因は stderr で伝える
+  child.stdin.end(script);
 });
 ipcMain.handle('file:read', (_e, pane, target) => {
   const ssh = pane.place === 'ssh';
