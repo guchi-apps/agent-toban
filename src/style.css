@@ -51,7 +51,8 @@ main { order: 1; display: flex; flex-direction: column; min-width: 0; min-height
 .pane[data-s=waiting] .lamp { background: #2a1d00; box-shadow: none; }
 .pane[data-s=done] header .st { color: var(--done); }
 .pane[data-s=stopped] header .st { color: var(--stop); }
-.term { flex: 1; min-height: 0; padding: 8px 2px 4px 10px; position: relative; }
+/* 端末の行数・桁数は、この箱の高さ・幅から決まる。余白を含めると、その分だけ端末が下のカードへはみ出す */
+.term { box-sizing: content-box; flex: 1; min-height: 0; padding: 8px 2px 4px 10px; position: relative; isolation: isolate; }
 
 /* ランプ */
 .lamp { width: 9px; height: 9px; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); flex: none; }
@@ -62,8 +63,8 @@ main { order: 1; display: flex; flex-direction: column; min-width: 0; min-height
 @keyframes breathe { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .lamp { animation: none !important; } }
 
-/* 確認待ちのカード */
-.card { flex: none; max-height: 55%; display: flex; flex-direction: column; gap: 8px; padding: 10px 13px 12px; background: var(--panel2); border-top: 2px solid var(--wait); }
+/* 確認待ちのカード（出た直後は端末の行数がまだ減っていないので、端末より手前に描く） */
+.card { position: relative; flex: none; max-height: 55%; display: flex; flex-direction: column; gap: 8px; padding: 10px 13px 12px; background: var(--panel2); border-top: 2px solid var(--wait); }
 .card-head { display: flex; align-items: baseline; gap: 10px; }
 .card-head b { color: var(--wait); white-space: nowrap; }
 .card-head .q { flex: 1; min-width: 0; overflow-wrap: anywhere; }
