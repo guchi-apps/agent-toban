@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld('bridge', {
   copy: (t) => ipc.send('clipboard:write', t),
   paste: () => ipc.send('clipboard:paste'),
   saveFile: (pane, name, bytes) => ipc.invoke('paste:save', pane, name, bytes),
+  readFile: (pane, path) => ipc.invoke('file:read', pane, path),
+  saveAs: (name, bytes) => ipc.invoke('file:save', name, bytes),
   notify: (id, t, b) => ipc.send('notify', id, t, b),
   checkUpdate: () => ipc.send('update:check'),
   installUpdate: () => ipc.invoke('update:install'),
