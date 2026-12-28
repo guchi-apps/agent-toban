@@ -165,10 +165,13 @@ legend { padding: 0; margin-bottom: 4px; color: var(--dim); }
 .choices input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 1px; }
 .field { display: grid; gap: 4px; margin-bottom: 14px; color: var(--dim); }
 .field :is(input, select) { color: var(--ink); width: 100%; }
+.cols { display: flex; gap: 10px; }
+.cols .field { flex: 1; min-width: 0; }
+.cols[hidden], .cols .field[hidden] { display: none; }
 .label-row { display: flex; align-items: center; justify-content: space-between; }
 .label-row button { padding: 0 6px; font-size: 12px; }
 /* リポジトリの一覧。高さを決めておき、読み込みの前後でダイアログが伸び縮みしないようにする */
-#repo-list { list-style: none; margin: 2px 0 0; padding: 2px; height: clamp(96px, calc(100vh - 520px), 210px); overflow-y: auto; background: var(--screen); border: 1px solid var(--line); border-radius: var(--r-sm); }
+#repo-list { list-style: none; margin: 2px 0 0; padding: 2px; height: clamp(96px, calc(100vh - 592px), 210px); overflow-y: auto; background: var(--screen); border: 1px solid var(--line); border-radius: var(--r-sm); }
 #repo-list li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: var(--r-xs); }
 #repo-list li[role=option] { cursor: pointer; color: var(--ink); }
 #repo-list li[role=option]:hover { background: var(--panel2); }

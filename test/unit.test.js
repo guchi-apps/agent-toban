@@ -11,6 +11,18 @@ test('Windowsでは cmd.exe 経由で起動し、再開時は同じ会話を開�
   assert.deepEqual(buildLaunch(p, { platform: 'win32' }), { file: 'cmd.exe', args: `/d /s /c "claude --session-id ${id}"` });
   assert.match(buildLaunch(p, { platform: 'win32', resume: true }).args, /--resume 1111/);
 });
+test('モデルとエフォートの指定を、種類ごとのオプションにして渡す', () => {
+  const cmd = (p, o) => buildLaunch({ place: 'local', ...p }, { platform: 'linux', ...o }).args[1];
+  const claude = { agent: 'claude', sessionId: id, model: 'opus', effort: 'high' };
+  assert.equal(cmd(claude), `claude --session-id ${id} --model opus --effort high`);
+  assert.equal(cmd(claude, { resume: true }), `claude --resume ${id} --model opus --effort high`);
+  assert.equal(cmd({ agent: 'codex', model: 'gpt-x', effort: 'low' }), 'codex --model gpt-x -c model_reasoning_effort=low');
+  assert.equal(cmd({ agent: 'codex', effort: 'low' }, { resume: true }), 'codex resume -c model_reasoning_effort=low');
+  assert.equal(cmd({ agent: 'gemini', model: 'pro', effort: 'low' }), 'gemini --model pro');
+  assert.equal(cmd({ agent: 'claude', model: 'opus[1m]' }), 'claude --model "opus[1m]"');
+  for (const model of ['a b', 'a;ls', '$(ls)', 'a&b', '"x', '-x', 'a\nb', '%PATH%']) assert.throws(() => cmd({ agent: 'claude', model }), /モデル名/);
+  assert.throws(() => cmd({ agent: 'claude', effort: 'low;ls' }), /エフォート/);
+});
 test('一度確かめた接続先のセッションは、作り直さずにつなぐ', () => {
   const p = { place: 'ssh', host: 'me@host', tmux: 'toban-claude-1a2b3c', agent: 'claude', dir: '~' };
   assert.match(buildLaunch(p).args.at(-1), /new-session -A/);

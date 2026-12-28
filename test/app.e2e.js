@@ -55,12 +55,14 @@ const open = async () => {
 const text = (page, i) => page.locator('.pane').nth(i).locator('.xterm-rows').innerText();
 const until = async (what, f, ms = 12000) => { const t = Date.now(); for (;;) { if (await f().catch(() => false)) { console.log('ok', what); return; } if (Date.now() - t > ms) throw new Error('時間切れ: ' + what); await sleep(150); } };
 const status = (page, i) => page.locator('.pane').nth(i).getAttribute('data-s');
-const add = async (page, { agent = 'claude', place = 'local', mode = 'dir', dir, name, repo, command, shot }) => {
+const add = async (page, { agent = 'claude', place = 'local', mode = 'dir', dir, name, repo, command, shot, model, effort }) => {
   await page.click('#new');
   await page.locator(`input[value=${agent}] + span`).click();
   await page.selectOption('#f-place', place);
   await page.locator(`input[value=${mode}] + span`).click();
   if (command) await page.fill('#f-command', command);
+  if (model !== undefined) await page.fill('#f-model', model);
+  if (effort !== undefined) await page.selectOption('#f-effort', effort);
   if (mode === 'dir') await page.fill('#f-dir', dir || '');
   if (mode === 'new') await page.fill('#f-name', name || '');
   if (mode === 'repo') await page.fill('#f-repo', repo);
@@ -232,8 +234,9 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('確認してから終了する', async () => (await page.locator('.pane').count()) === 2);
 
     // 新しく作る: 置き場の下にフォルダができて、そこで動く
-    await add(page, { mode: 'new', name: 'tool-a' });
+    await add(page, { mode: 'new', name: 'tool-a', model: 'opus', effort: 'high' });
     await until('新しく作ったフォルダで起動', async () => /ARGS:--session-id/.test(await text(page, 2)));
+    await until('モデルとエフォートを付けて起動', async () => /--model opus --effort high/.test((await text(page, 2)).replace(/\s+/g, ' ')));
     assert.ok(fs.statSync(path.join(tmp, 'agent-work', 'tool-a')).isDirectory());
     assert.match(await page.locator('.pane').nth(2).locator('.where').innerText(), /agent-work.tool-a$/); console.log('ok 新規フォルダ');
 
@@ -241,6 +244,8 @@ const copyImage = (page) => page.evaluate(async () => {
     makeRepo(path.join(tmp, 'agent-work', 'repos', 'my-repo'), 'someone/my-repo');
     await page.click('#new');
     await page.locator('input[value=claude] + span').click();
+    assert.deepEqual([await page.inputValue('#f-model'), await page.inputValue('#f-effort')], ['opus', 'high']); // 前回の指定を覚えている
+    await page.fill('#f-model', ''); await page.selectOption('#f-effort', '');
     await page.selectOption('#f-place', 'local');
     await page.locator('input[value=repo] + span').click();
     const options = page.locator('#repo-list [role=option]');
