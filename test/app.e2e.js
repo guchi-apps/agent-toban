@@ -239,6 +239,10 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('リポジトリの一覧が出る', async () => (await options.count()) === 2);
     await page.fill('#f-repo', 'my');
     await until('打つと絞り込む', async () => (await options.count()) === 1);
+    // 一覧の名前の一部になる owner/repo は、似た候補ではなく打ったとおりを選ぶ
+    await page.fill('#f-repo', 'someone/my');
+    await until('打ったままの行が選ばれる', async () => (await page.locator('#repo-list [aria-selected=true] .name').innerText()) === 'someone/my');
+    assert.equal(await options.count(), 2);
     await page.fill('#f-repo', '');
     await page.keyboard.press('ArrowDown');
     assert.match(await page.locator('#repo-list [aria-selected=true]').innerText(), /someone\/my-repo[\s\S]*非公開/);
