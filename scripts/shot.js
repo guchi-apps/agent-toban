@@ -15,9 +15,10 @@ const { start, stop } = require('./preview');
   for (const s of ['waiting', 'busy', 'idle', 'stopped']) await page.waitForSelector(`.pane[data-s=${s}]`, { state: 'attached' });
   await page.screenshot({ path: path.join(out, 'main.png') });
   await page.click('#new'); await page.screenshot({ path: path.join(out, 'dialog.png') });
+  await page.locator('input[value=repo] + span').click(); await page.waitForSelector('#repo-list [role=option]'); await page.screenshot({ path: path.join(out, 'repos.png') });
   await page.goto(`http://127.0.0.1:${port}/?empty`); await page.waitForSelector('#empty:not([hidden])'); await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, 'empty.png') });
   await b.close(); stop();
   if (errors.length) { console.error(errors.join('\n')); process.exit(1); }
-  console.log('shots/ に保存しました: main.png dialog.png empty.png');
+  console.log('shots/ に保存しました: main.png dialog.png repos.png empty.png');
 })().catch((e) => { console.error(e); process.exit(1); });

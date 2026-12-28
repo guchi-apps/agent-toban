@@ -76,8 +76,11 @@
       <label><input type="radio" name="mode" value="dir"><span>フォルダを指定</span></label>
     </fieldset>
     <label class="field" id="row-name">名前<input id="f-name" placeholder="空欄なら日時" spellcheck="false"></label>
-    <label class="field" id="row-repo" hidden>リポジトリ<input id="f-repo" list="recent-repos" placeholder="guchi-apps/agent-toban" spellcheck="false"></label>
-    <datalist id="recent-repos"></datalist>
+    <div class="field" id="row-repo" hidden>
+      <div class="label-row"><label for="f-repo">リポジトリ</label><button type="button" class="quiet" id="f-repo-reload">読み直す</button></div>
+      <input id="f-repo" role="combobox" aria-expanded="true" aria-controls="repo-list" aria-autocomplete="list" autocomplete="off" placeholder="名前で絞り込む・URL を貼る" spellcheck="false">
+      <ul id="repo-list" role="listbox" aria-label="リポジトリの一覧"></ul>
+    </div>
     <div class="field" id="row-dir" hidden><label for="f-dir">作業フォルダ</label>
       <div class="with-btn"><input id="f-dir" list="recent" spellcheck="false"><button type="button" id="f-pick">選ぶ</button></div>
       <datalist id="recent"></datalist>

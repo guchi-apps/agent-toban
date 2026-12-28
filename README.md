@@ -25,6 +25,7 @@
 | リポジトリで作業 | 本体 `%USERPROFILE%\agent-work\repos\<repo>`、作業は `…\<repo>-worktrees\toban-<8文字>` | 本体 `~/apps/<repo>`、作業は `~/apps/<repo>-worktrees/toban-<8文字>` |
 | フォルダを指定 | 指定したフォルダ（空欄ならホーム） | 指定したフォルダ（空欄ならホーム） |
 
+- 「リポジトリで作業」のリポジトリは一覧から選ぶ。一覧は「動かす場所」（このPC または接続先）の [GitHub CLI](https://cli.github.com/)（`gh auth login` 済み）で取り、最近使ったものが先頭、残りは更新が新しい順。名前を打つと絞り込め、`owner/repo` や URL の手入力もできる。`gh` が無くても手入力で使える。非公開リポジトリの取得には、その場所の `git` の認証も要る（`gh auth setup-git`）
 - 「リポジトリで作業」は、本体が無ければ `https://github.com/<owner>/<repo>.git` から取得し、既定ブランチの最新から detached の worktree を作る。本体のチェックアウトは変えない。SSH 接続先の `~/apps/<repo>` は IssueDeck のレビュー・統合用に空けておく本体なので、エージェントは必ず worktree 側で動かす
 - 準備は初回だけ。フォルダが既にあれば（再開・再接続）何もしない
 - フォルダを分けても隔離にはならない。エージェントはコマンドでフォルダの外にも触れられる

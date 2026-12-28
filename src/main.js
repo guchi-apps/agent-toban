@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
-const { buildLaunch, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE } = require('./spec');
+const { buildLaunch, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT } = require('./spec');
 const { createUpdater } = require('./updater');
 
 if (process.env.AGENT_TOBAN_DATA) app.setPath('userData', process.env.AGENT_TOBAN_DATA);
@@ -149,6 +149,33 @@ ipcMain.handle('remote:list', (_e, host) => new Promise((resolve) => {
   });
   child.stdin.on('error', () => {}); // 接続失敗時の EPIPE。原因は上の stderr で伝える
   child.stdin.end(LIST_SCRIPT);
+}));
+
+// 選択肢に出すリポジトリの一覧。host が無ければこのPCの gh、あれば接続先の gh で取る。
+// 取れない理由は reason（nogh / auth / other）で返し、画面が案内を出し分ける
+const repoFailure = (err, stderr) => ({
+  reason: err.code === 4 || /gh auth login|HTTP 401/.test(stderr) ? 'auth' : 'other',
+  error: sshError(stderr) || (err.killed ? '応答がありません（60秒で打ち切り）' : err.message),
+});
+ipcMain.handle('repos:list', (_e, host) => new Promise((resolve) => {
+  const opts = { timeout: 60000, windowsHide: true, maxBuffer: 4 << 20 };
+  if (!host) {
+    execFile('gh', REPO_LIST_ARGS, opts, (err, stdout, stderr) => {
+      if (err) return resolve(err.code === 'ENOENT' ? { reason: 'nogh' } : repoFailure(err, stderr));
+      resolve({ repos: parseRepos(stdout) });
+    });
+    return;
+  }
+  let args;
+  try { args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), 'sh -s']; } catch (e) { return resolve({ reason: 'other', error: e.message }); }
+  const child = execFile(sshPath(), args, opts, (err, stdout, stderr) => {
+    if (err) return resolve(repoFailure(err, stderr));
+    if (stdout.includes('@@NOGH')) return resolve({ reason: 'nogh' });
+    if (!stdout.includes('@@END')) return resolve({ reason: 'other', error: '一覧の取得が途中で切れました。' });
+    resolve({ repos: parseRepos(stdout) });
+  });
+  child.stdin.on('error', () => {});
+  child.stdin.end(REPO_LIST_SCRIPT);
 }));
 
 ipcMain.on('update:check', () => updater.check());

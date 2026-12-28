@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('bridge', {
   resize: (id, c, r) => ipc.send('pty:resize', id, c, r),
   kill: (id) => ipc.invoke('pty:kill', id),
   listRemote: (host) => ipc.invoke('remote:list', host),
+  listRepos: (host) => ipc.invoke('repos:list', host),
   pending: (pane) => ipc.invoke('transcript:pending', pane),
   deckOpen: (url) => ipc.invoke('deck:open', url),
   deckLayout: (r) => ipc.send('deck:layout', r),
