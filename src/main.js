@@ -1,11 +1,11 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, clipboard } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Notification, Menu, clipboard } = require('electron');
 const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
-const { buildLaunch, sshError, sshArgs, parseSessions, LIST_SCRIPT } = require('./spec');
+const { buildLaunch, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE } = require('./spec');
 const { createUpdater } = require('./updater');
 
 if (process.env.AGENT_TOBAN_DATA) app.setPath('userData', process.env.AGENT_TOBAN_DATA);
@@ -16,6 +16,8 @@ Menu.setApplicationMenu(null);
 const storeFile = () => path.join(app.getPath('userData'), 'settings.json');
 const legacyFile = () => path.join(app.getPath('appData'), 'Agent Deck', 'deck.json'); // 旧名のころの設定
 const ptys = new Map(); // id -> { proc, local }
+const preparing = new Map(); // 作業フォルダを準備中のペイン -> 準備中に閉じられたか
+const workRoot = () => path.join(os.homedir(), 'agent-work'); // 新しく作るフォルダ・リポジトリの置き場
 let win = null;
 let updating = false; // 更新のための終了では確認を出さない（画面側で確認済み）
 
@@ -68,7 +70,7 @@ function createWindow() {
     if (r !== 0) e.preventDefault();
   });
   win.on('closed', () => {
-    win = null;
+    win = null; deck = null;
     for (const { proc } of ptys.values()) { try { proc.kill(); } catch { /* 既に終了済み */ } }
     ptys.clear();
   });
@@ -79,13 +81,40 @@ let updater;
 app.whenReady().then(() => { createWindow(); updater = createUpdater(send); });
 app.on('window-all-closed', () => app.quit());
 
-ipcMain.handle('store:load', () => ({ data: loadStore(), home: os.homedir(), version: app.getVersion(), update: updater.status() }));
+ipcMain.handle('store:load', () => ({ data: loadStore(), home: os.homedir(), version: app.getVersion(), update: updater.status(), workRoot: workRoot(), sep: path.sep }));
 ipcMain.handle('store:save', (_e, data) => saveStore(data));
 
-ipcMain.handle('pty:start', (_e, id, pane, { cols, rows, resume }) => {
-  if (ptys.has(id)) throw new Error('このペインは既に起動しています。');
+const git = (args) => new Promise((resolve, reject) => {
+  execFile('git', args, { timeout: 10 * 60000, windowsHide: true, maxBuffer: 4 << 20 }, (err, _out, stderr) => {
+    if (!err) return resolve();
+    if (err.code === 'ENOENT') return reject(new Error('git が見つかりません。Git for Windows をインストールしてください。'));
+    reject(new Error(`git ${args[0] === '-C' ? args[2] : args[0]} に失敗しました:\n${sshError(stderr) || err.message}`));
+  });
+});
+
+// 作業フォルダの準備（初回だけ。フォルダがあれば何もしない）
+async function prepare(id, pane) {
+  if (!pane.prep || fs.existsSync(pane.dir)) return;
+  const root = workRoot();
+  if (path.relative(root, pane.dir).startsWith('..') || path.isAbsolute(path.relative(root, pane.dir))) throw new Error(`作業フォルダが置き場（${root}）の外です: ${pane.dir}`);
+  if (pane.prep === 'worktree') send('pty:data', id, 'リポジトリを準備しています…\r\n');
+  for (const s of localPrep(pane)) {
+    if (s.mkdir) { fs.mkdirSync(s.mkdir, { recursive: true }); continue; }
+    if (s.unlessExists && fs.existsSync(path.join(s.git[2], s.unlessExists))) continue;
+    try { await git(s.git); } catch (e) { if (!s.optional) throw e; }
+  }
+}
+
+ipcMain.handle('pty:start', async (_e, id, pane, { cols, rows, resume }) => {
+  if (ptys.has(id) || preparing.has(id)) throw new Error('このペインは既に起動しています。');
   const local = pane.place !== 'ssh';
   const { file, args } = buildLaunch(pane, { resume });
+  if (local) {
+    preparing.set(id, false);
+    let closed;
+    try { await prepare(id, pane); } finally { closed = preparing.get(id); preparing.delete(id); }
+    if (closed) return; // 準備中に閉じられたペインは起動しない
+  }
   let cwd = os.homedir();
   if (local && pane.dir) {
     if (!fs.existsSync(pane.dir) || !fs.statSync(pane.dir).isDirectory()) throw new Error(`フォルダが見つかりません: ${pane.dir}`);
@@ -104,6 +133,7 @@ ipcMain.handle('pty:start', (_e, id, pane, { cols, rows, resume }) => {
 ipcMain.on('pty:write', (_e, id, d) => ptys.get(id)?.proc.write(d));
 ipcMain.on('pty:resize', (_e, id, c, r) => { try { ptys.get(id)?.proc.resize(c, r); } catch { /* 終了直後の競合 */ } });
 ipcMain.handle('pty:kill', (_e, id) => {
+  if (preparing.has(id)) preparing.set(id, true);
   const p = ptys.get(id);
   if (!p) return;
   ptys.delete(id);
@@ -123,6 +153,83 @@ ipcMain.handle('remote:list', (_e, host) => new Promise((resolve) => {
 
 ipcMain.on('update:check', () => updater.check());
 ipcMain.handle('update:install', () => { updating = updater.install(); return updating; });
+
+// 確認待ちのときに、何を待っているか（計画・質問・ツールの許可）を会話ログから読む。読めなければ null
+function readTail(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const size = fs.fstatSync(fd).size, len = Math.min(size, TRANSCRIPT_BYTES), buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    return buf.toString('utf8');
+  } finally { fs.closeSync(fd); }
+}
+function localTranscript(sessionId) {
+  const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+  let best = null;
+  for (const d of fs.existsSync(root) ? fs.readdirSync(root) : []) {
+    const f = path.join(root, d, `${sessionId}.jsonl`);
+    try { const t = fs.statSync(f).mtimeMs; if (!best || t > best.t) best = { f, t }; } catch { /* このフォルダには無い */ }
+  }
+  return best ? readTail(best.f) : '';
+}
+const remoteTranscript = (host, which) => new Promise((resolve) => {
+  let args;
+  try { args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), 'sh -s']; } catch { return resolve(''); }
+  const child = execFile(sshPath(), args, { timeout: 15000, windowsHide: true, maxBuffer: TRANSCRIPT_BYTES * 2 }, (err, stdout) => resolve(err ? '' : stdout));
+  child.stdin.on('error', () => {});
+  child.stdin.end(transcriptScript(which));
+});
+ipcMain.handle('transcript:pending', async (_e, pane) => {
+  try {
+    let text;
+    // IssueDeck が起こしたセッションはIDが分からないので、作業フォルダの最新の会話ログを読む
+    if (pane.issue && pane.place === 'ssh' && pane.dir) text = await remoteTranscript(pane.host, { dir: pane.dir });
+    else if (pane.agent === 'claude' && !pane.attach && UUID_RE.test(pane.sessionId || '')) {
+      text = pane.place === 'ssh' ? await remoteTranscript(pane.host, { sessionId: pane.sessionId }) : localTranscript(pane.sessionId);
+    } else return null;
+    return pendingFromTranscript(text);
+  } catch { return null; }
+});
+
+/* ---------- IssueDeck の埋め込み ----------
+ * 右の枠に IssueDeck を開く。ログインは専用の保存領域（persist:issuedeck）に残る。
+ * Toban の画面（renderer）とは別の WebContents で、Toban 側の bridge やファイルには触れない。
+ * 新しいウィンドウを開くリンクは既定のブラウザへ回す */
+let deck = null;
+const httpUrl = (u) => { try { const x = new URL(String(u)); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
+function deckView() {
+  if (deck && !deck.webContents.isDestroyed()) return deck;
+  deck = new WebContentsView({ webPreferences: { partition: 'persist:issuedeck', sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  const wc = deck.webContents;
+  // 埋め込みのブラウザとして扱われてログインを断られないよう、Electron と Toban の名前は外す
+  wc.setUserAgent(wc.getUserAgent().replace(/\s(Electron|Agent Toban|agent-toban)\/\S+/gi, ''));
+  wc.setWindowOpenHandler(({ url }) => { if (httpUrl(url)) shell.openExternal(url); return { action: 'deny' }; });
+  wc.on('will-navigate', (e, url) => { if (!httpUrl(url)) e.preventDefault(); });
+  wc.on('did-navigate', () => send('deck:url', wc.getURL()));
+  wc.on('did-navigate-in-page', () => send('deck:url', wc.getURL()));
+  wc.on('did-fail-load', (_e, code, desc, url, main) => { if (main && code !== -3) send('deck:error', `${desc}（${url}）`); });
+  deck.setVisible(false);
+  win.contentView.addChildView(deck);
+  return deck;
+}
+ipcMain.handle('deck:open', (_e, url) => {
+  const u = httpUrl(url);
+  if (!u) throw new Error(`IssueDeck の URL が正しくありません: ${url}`);
+  const v = deckView();
+  if (v.webContents.getURL() !== u) v.webContents.loadURL(u).catch(() => { /* did-fail-load で伝える */ });
+});
+ipcMain.on('deck:layout', (_e, r) => {
+  if (!deck) return;
+  const ok = r && r.width > 0 && r.height > 0;
+  if (ok) deck.setBounds({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) });
+  deck.setVisible(!!ok);
+});
+ipcMain.on('deck:nav', (_e, what) => {
+  const wc = deck?.webContents; if (!wc) return;
+  if (what === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+  if (what === 'reload') wc.reload();
+  if (what === 'external' && httpUrl(wc.getURL())) shell.openExternal(wc.getURL());
+});
 
 ipcMain.handle('dialog:dir', async (_e, current) => {
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], defaultPath: current || os.homedir() });

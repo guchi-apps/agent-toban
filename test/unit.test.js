@@ -1,8 +1,9 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
-const { buildLaunch, sshError, parseSessions } = require('../src/spec');
-const { classify } = require('../src/classify');
+const { buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT } = require('../src/spec');
+const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
+const { classify, choices } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
 
 test('Windowsでは cmd.exe 経由で起動し、再開時は同じ会話を開く', () => {
@@ -35,4 +36,98 @@ test('状態の判定', () => {
 });
 test('SSHのエラーは原因の行も残す', () => {
   assert.equal(sshError("Warning: Permanently added 'h'\r\nconfig line 27: no argument after keyword \"ip\"\r\nconfig: terminating, 1 bad configuration options\r\n"), 'config line 27: no argument after keyword "ip"\nconfig: terminating, 1 bad configuration options');
+});
+
+test('リポジトリの指定は owner/repo か GitHub の URL', () => {
+  assert.equal(repoOf('guchi-apps/agent-toban'), 'guchi-apps/agent-toban');
+  assert.equal(repoOf(' https://github.com/a/b.git '), 'a/b');
+  for (const bad of ['a', 'a/b/c', '../x', 'a/..', 'a/b;ls', 'git@github.com:a/b']) assert.equal(repoOf(bad), null, bad);
+});
+test('このPCの準備: 新規はフォルダを作り、リポジトリは本体を取得して worktree を作る', () => {
+  assert.deepEqual(localPrep({ prep: 'mkdir', dir: '/w/x' }, path.posix), [{ mkdir: '/w/x' }]);
+  const steps = localPrep({ prep: 'worktree', repo: 'a/b', dir: '/w/repos/b-worktrees/toban-1' }, path.posix);
+  assert.deepEqual(steps.map((s) => s.git), [
+    ['clone', 'https://github.com/a/b.git', '/w/repos/b'], ['-C', '/w/repos/b', 'fetch', '-q', 'origin'],
+    ['-C', '/w/repos/b', 'remote', 'set-head', 'origin', '-a'], ['-C', '/w/repos/b', 'worktree', 'add', '-q', '--detach', '/w/repos/b-worktrees/toban-1', 'origin/HEAD']]);
+  assert.equal(steps[0].unlessExists, '.git');
+  assert.deepEqual(localPrep({ prep: 'worktree', repo: 'a/b', dir: 'C:\\w\\repos\\b-worktrees\\toban-1' }, path.win32)[1].git.slice(0, 2), ['-C', 'C:\\w\\repos\\b']);
+  assert.throws(() => localPrep({ prep: 'worktree', repo: 'a/b', dir: '/w/elsewhere/toban-1' }, path.posix));
+  assert.throws(() => localPrep({ prep: 'worktree', repo: 'bad', dir: '/w/b-worktrees/t' }, path.posix));
+  assert.deepEqual(localPrep({ dir: '/w' }), []);
+});
+test('SSH先の準備: tmux の前に sh で実行され、作業用コピーが既にあれば何もしない', () => {
+  const run = (p, extra = '', home = '/nonexistent-home') => {
+    const cmd = buildLaunch({ agent: 'shell', place: 'ssh', host: 'u@h', tmux: 't', ...p }, { platform: 'win32' }).args.at(-1);
+    return execFileSync('sh', ['-c', `cd /tmp; git() { echo "git $*"; }; tmux() { echo "tmux $*"; }; ${extra}\n${cmd}`], { env: { HOME: home, PATH: process.env.PATH } }).toString();
+  };
+  const out = run({ prep: 'worktree', repo: 'a/b', dir: '~/apps/b-worktrees/toban-1' });
+  assert.equal(out, ['リポジトリを準備しています…', 'git clone https://github.com/a/b.git /nonexistent-home/apps/b',
+    'git -C /nonexistent-home/apps/b fetch -q origin', 'git -C /nonexistent-home/apps/b worktree add -q --detach /nonexistent-home/apps/b-worktrees/toban-1 origin/HEAD',
+    'tmux -u new-session -A -s t -c /nonexistent-home/apps/b-worktrees/toban-1', ''].join('\n'));
+  // 既にある（再接続・再開）なら準備は飛ばす
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-')); fs.mkdirSync(path.join(h, 'apps/b-worktrees/toban-1'), { recursive: true });
+  try { assert.match(run({ prep: 'worktree', repo: 'a/b', dir: '~/apps/b-worktrees/toban-1' }, '', h), /^tmux -u new-session[^\n]*\n$/); }
+  finally { fs.rmSync(h, { recursive: true, force: true }); }
+  // git が失敗したら tmux は起こさない
+  assert.throws(() => run({ prep: 'worktree', repo: 'a/b', dir: '~/apps/b-worktrees/toban-1' }, 'git() { return 1; };'));
+  assert.equal(remotePrep({ prep: 'mkdir', dir: "~/agent-work/it's" }), `mkdir -p $HOME/'agent-work/it'\\''s'`);
+  assert.equal(remotePrep({ dir: '~' }), '');
+});
+
+test('画面から選択肢を拾う', () => {
+  const c = choices(' Bash command\n   rm -rf dist\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don\'t ask again for rm\n   3. No, and tell Claude what to do differently (esc)');
+  assert.equal(c.question, 'Do you want to proceed?');
+  assert.deepEqual(c.options.map((o) => [o.key, o.current]), [['1', true], ['2', false], ['3', false]]);
+  // 説明の行が挟まっても続きの番号を拾い、枠線は落とす
+  const q = choices('╭────╮\n│ どの方式にしますか？ │\n│ ❯ 1. A案 │\n│      速い │\n│   2. B案 │\n╰────╯');
+  assert.equal(q.question, 'どの方式にしますか？'); assert.deepEqual(q.options.map((o) => o.label), ['A案', 'B案']);
+  // 古い並びではなく最後の並びを使う
+  assert.deepEqual(choices('1. old\n2. old2\nNext?\n❯ 1. new\n  2. new2').options.map((o) => o.label), ['new', 'new2']);
+  assert.deepEqual(choices('Overwrite? (y/n)').options.map((o) => o.key), ['y\r', 'n\r']);
+  assert.equal(choices('❯ 1. Only one'), null);
+  assert.equal(choices('作業が終わりました'), null);
+});
+test('会話ログから、答えを待っている呼び出しを取り出す', () => {
+  const L = (o) => JSON.stringify(o);
+  const use = (id, name, input) => L({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+  const res = (id) => L({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } });
+  const plan = [use('a', 'Bash', { command: 'ls' }), res('a'), use('b', 'ExitPlanMode', { plan: '# 計画\n1. やる' })].join('\n');
+  assert.deepEqual(pendingFromTranscript('{"partial line\n' + plan), { kind: 'plan', tool: 'ExitPlanMode', plan: '# 計画\n1. やる' });
+  assert.equal(pendingFromTranscript(plan + '\n' + res('b')), null);
+  const q = pendingFromTranscript(use('c', 'AskUserQuestion', { questions: [{ question: 'どれ？', header: '方式', multiSelect: false, options: [{ label: 'A', description: '速い' }, { label: 'B' }] }] }));
+  assert.equal(q.kind, 'question'); assert.deepEqual(q.questions[0].options, [{ label: 'A', description: '速い' }, { label: 'B', description: '' }]);
+  assert.deepEqual(pendingFromTranscript(use('d', 'Bash', { command: 'rm -rf dist', description: 'x' })), { kind: 'tool', tool: 'Bash', detail: 'rm -rf dist' });
+  assert.equal(pendingFromTranscript('not json\n'), null);
+  // 未回答が2件以上あると、端末がどれを確認しているか分からないので内容を返さない
+  const two = [use('e', 'Bash', { command: 'ls' }), use('f', 'Bash', { command: 'rm -rf dist' })].join('\n');
+  assert.deepEqual(pendingFromTranscript(two), { kind: 'multiple', waits: false });
+  assert.deepEqual(pendingFromTranscript(two + '\n' + res('e')), { kind: 'tool', tool: 'Bash', detail: 'rm -rf dist' });
+  assert.deepEqual(pendingFromTranscript(two + '\n' + use('g', 'ExitPlanMode', { plan: 'x' })), { kind: 'multiple', waits: true });
+  assert.throws(() => transcriptScript({ sessionId: '../../etc/passwd' }));
+});
+
+test('IssueDeck のセッションを見分ける', () => {
+  assert.deepEqual(issueOf('aide-issue-245', 'https://github.com/guchi-apps/aide.git'), { repo: 'guchi-apps/aide', number: 245 });
+  assert.deepEqual(issueOf('aide-issue-7', 'git@github.com:guchi-apps/aide.git'), { repo: 'guchi-apps/aide', number: 7 });
+  assert.equal(issueOf('toban-claude-1a2b3c', 'https://github.com/a/b.git'), null);
+  assert.equal(issueOf('aide-issue-245', ''), null);
+  assert.equal(issueOf('aide-issue-245', 'https://gitlab.com/a/b.git'), null);
+  const list = parseSessions('@@S|aide-issue-3|10|/w/aide-worktrees/issue-3\n@@O|https://github.com/g/aide\nline\n@@S|x|11|/z\n@@O|\n@@END\n');
+  assert.deepEqual(list.map((s) => [s.name, s.issue, s.tail]), [['aide-issue-3', { repo: 'g/aide', number: 3 }, ['line']], ['x', undefined, []]]);
+});
+test('接続先の一覧と会話ログのスクリプトは sh として動く', () => {
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-'));
+  try {
+    const wt = path.join(h, 'w', 'aide-worktrees', 'issue-3');
+    fs.mkdirSync(wt, { recursive: true });
+    execFileSync('git', ['init', '-q', wt]); execFileSync('git', ['-C', wt, 'remote', 'add', 'origin', 'https://github.com/g/aide.git']);
+    const tmux = `tmux() { case "$2" in list-sessions) printf '%s\\n' ${JSON.stringify(`aide-issue-3|10|${wt}`)};; capture-pane) echo screen;; esac; }`;
+    const out = execFileSync('sh', ['-c', `${tmux}\n${LIST_SCRIPT}`], { env: { PATH: process.env.PATH, HOME: h } }).toString();
+    assert.deepEqual(parseSessions(out)[0].issue, { repo: 'g/aide', number: 3 });
+    // 作業フォルダから会話ログの置き場を引く（英数字以外は "-"）
+    const proj = path.join(h, '.claude', 'projects', wt.replace(/[^A-Za-z0-9]/g, '-'));
+    fs.mkdirSync(proj, { recursive: true }); fs.writeFileSync(path.join(proj, 'a.jsonl'), 'LOG\n');
+    assert.equal(execFileSync('sh', ['-c', transcriptScript({ dir: wt })], { env: { PATH: process.env.PATH, HOME: h } }).toString(), 'LOG\n');
+    assert.equal(execFileSync('sh', ['-c', transcriptScript({ dir: path.join(h, 'none') })], { env: { PATH: process.env.PATH, HOME: h } }).toString(), '');
+  } finally { fs.rmSync(h, { recursive: true, force: true }); }
 });

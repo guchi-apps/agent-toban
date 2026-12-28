@@ -36,10 +36,11 @@ const open = async () => {
 const text = (page, i) => page.locator('.pane').nth(i).locator('.xterm-rows').innerText();
 const flat = async (page, i) => (await text(page, i)).replace(/\s/g, '');
 const status = (page, i) => page.locator('.pane').nth(i).getAttribute('data-s');
-const add = async (page, agent, title, command) => {
+const add = async (page, agent, _title, command) => {
   await page.click('#new'); await page.locator(`input[value=${agent}] + span`).click();
+  await page.locator('input[value=dir] + span').click();
   if (command) await page.fill('#f-command', command);
-  await page.fill('#f-dir', proj); await page.fill('#f-title', title);
+  await page.fill('#f-dir', proj);
   await page.click('#dlg-new button[type=submit]');
 };
 

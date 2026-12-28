@@ -11,9 +11,14 @@ fs.mkdirSync(bin); fs.mkdirSync(proj);
 // 偽の claude: 引数を表示し、go で作業中→完了、ask で確認待ち
 fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/bash
 echo "ARGS:$*"; echo "Claude Code (テスト用)"
+SID=$(echo "$*" | grep -oE '[0-9a-f-]{36}' | head -n1)
+PLAN=${JSON.stringify(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p1', name: 'ExitPlanMode', input: { plan: '# テスト計画\n1. 画面を作る\n2. テストする' } }] } }))}
 while true; do printf '❯ '; IFS= read -r l || exit; case "$l" in
  *go*) echo "✻ Pondering… (3s · ↓ 1.2k tokens)"; sleep 3; clear; echo "● 作業が終わりました";;
- *ask*) echo "Do you want to proceed?"; echo "❯ 1. Yes"; read -r _; clear;;
+ *ask*) echo "Do you want to proceed?"; echo "❯ 1. Yes"; echo "  2. No"; read -r _; clear;;
+ *plan*) mkdir -p "$HOME/.claude/projects/fake"; printf '%s\n' "$PLAN" >> "$HOME/.claude/projects/fake/$SID.jsonl"
+   echo "Would you like to proceed?"; echo "❯ 1. Yes, and auto-accept edits"; echo "  2. Yes, and manually approve edits"; echo "  3. No, keep planning"
+   IFS= read -rsn1 a; clear; echo "ANS:$a";;
  *exit*) exit 0;; *) echo "GOT:$l";; esac; done
 `, { mode: 0o755 });
 fs.writeFileSync(path.join(tmp, '.bash_profile'), `export PATH="${bin}:$PATH"\n`);
@@ -42,13 +47,38 @@ const open = async () => {
 const text = (page, i) => page.locator('.pane').nth(i).locator('.xterm-rows').innerText();
 const until = async (what, f, ms = 12000) => { const t = Date.now(); for (;;) { if (await f().catch(() => false)) { console.log('ok', what); return; } if (Date.now() - t > ms) throw new Error('時間切れ: ' + what); await sleep(150); } };
 const status = (page, i) => page.locator('.pane').nth(i).getAttribute('data-s');
-const add = async (page, { agent = 'claude', place, dir, title, command }) => {
+const add = async (page, { agent = 'claude', place = 'local', mode = 'dir', dir, name, repo, command, shot }) => {
   await page.click('#new');
   await page.locator(`input[value=${agent}] + span`).click();
-  if (place) await page.selectOption('#f-place', place);
+  await page.selectOption('#f-place', place);
+  await page.locator(`input[value=${mode}] + span`).click();
   if (command) await page.fill('#f-command', command);
-  await page.fill('#f-dir', dir || ''); if (title) await page.fill('#f-title', title);
+  if (mode === 'dir') await page.fill('#f-dir', dir || '');
+  if (mode === 'new') await page.fill('#f-name', name || '');
+  if (mode === 'repo') await page.fill('#f-repo', repo);
+  if (shot) await page.screenshot({ path: path.join(shots, shot) });
   await page.click('#dlg-new button[type=submit]');
+};
+// 取得元（bare）と、それを origin に持つ本体を作る
+const git = (...a) => execFileSync('git', a, { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).toString();
+const makeRepo = (base) => {
+  const origin = base + '-origin.git', seed = base + '-seed';
+  git('init', '-q', '--bare', '-b', 'main', origin); git('init', '-q', '-b', 'main', seed);
+  fs.writeFileSync(path.join(seed, 'README.md'), 'hello\n'); git('-C', seed, 'add', '.'); git('-C', seed, 'commit', '-qm', 'init');
+  git('-C', seed, 'push', '-q', origin, 'main'); git('clone', '-q', origin, base);
+  fs.rmSync(seed, { recursive: true, force: true });
+};
+const remoteName = `toban-e2e-${process.pid}`;
+const rhome = os.userInfo().homedir; // 接続先（このマシンの同じユーザー）のホーム
+// 偽の IssueDeck
+const deckServer = require('node:http').createServer((req, res) => { res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(`<!doctype html><title>IssueDeck</title><body style="font:16px sans-serif;padding:20px"><h1>#246 計画の承認を待っています</h1><p>${req.url}</p><button>承認する</button> <button>修正を依頼</button> <button>端末で答える</button>`); }).listen(0, '127.0.0.1');
+const deckPort = () => deckServer.address().port;
+// 接続先（root）の会話ログの置き場。IssueDeck のセッションの作業フォルダから決まる
+const issueLog = path.join(rhome, '.claude', 'projects', path.join(tmp, 'issue-wt').replace(/[^A-Za-z0-9]/g, '-'));
+const toggleMaxShot = async (page, i, file) => {
+  await page.locator('.pane').nth(i).locator('button', { hasText: '拡大' }).click();
+  await page.screenshot({ path: path.join(shots, file) });
+  await page.locator('.pane').nth(i).locator('button', { hasText: '戻す' }).click();
 };
 
 (async () => {
@@ -65,16 +95,27 @@ const add = async (page, { agent = 'claude', place, dir, title, command }) => {
     await until('入力が届く', async () => /GOT:hello/.test(await text(page, 0)));
     await until('待機中になる', async () => (await status(page, 0)) === 'idle');
 
+    // 計画カード: 会話ログの計画と、画面の選択肢がボタンで出る。押すと番号が端末に届く
+    await page.keyboard.type('plan'); await page.keyboard.press('Enter');
+    const card = page.locator('.pane').nth(0).locator('.card');
+    await until('計画カードが出る', async () => /テスト計画[\s\S]*テストする/.test(await card.locator('.card-body').innerText()));
+    assert.equal(await card.locator('.card-head b').innerText(), '計画の確認');
+    assert.equal(await card.locator('.card-acts button').count(), 4);
+    await page.screenshot({ path: path.join(shots, '1b-plan-card.png') });
+    await card.locator('button', { hasText: '2. Yes, and manually' }).click();
+    await until('答えが端末に届く', async () => /ANS:2/.test(await text(page, 0)));
+    await until('カードが消える', async () => (await card.count()) === 0);
+
     await page.click('#add-host'); await page.fill('#h-name', 'サブPC'); await page.fill('#h-target', target); await page.click('#dlg-host button[type=submit]');
     const remoteBtn = page.locator('#hosts .list button', { hasText: 'sample-issue-245' });
     await until('接続先の既存セッションが確認待ちとして出る', async () => (await remoteBtn.getAttribute('data-s')) === 'waiting');
     await remoteBtn.click();
     await until('既存セッションを開き、確認待ちになる', async () => (await status(page, 1)) === 'waiting');
 
-    await add(page, { place: target, dir: '~', agent: 'custom', command: `${bin}/claude --x 'a b'`, title: '遠隔の新規' });
+    await add(page, { place: target, dir: '~', agent: 'custom', command: `${bin}/claude --x 'a b'` });
     await until('接続先で新規起動', async () => /ARGS:--x a b/.test(await text(page, 2)));
 
-    await add(page, { dir: proj, title: '2つ目' });
+    await add(page, { dir: proj });
     await until('4ペイン目', async () => /ARGS/.test(await text(page, 3)));
     await page.click('#cast-toggle');
     await page.locator('#cast-targets label', { hasText: 'sample' }).locator('input').uncheck();
@@ -94,7 +135,7 @@ const add = async (page, { agent = 'claude', place, dir, title, command }) => {
     await until('接続先のペインを閉じる', async () => (await page.locator('.pane').count()) === 3);
     assert.match(tm('ls'), /sample-issue-245/); console.log('ok 閉じてもtmuxは残る');
 
-    await add(page, { agent: 'custom', command: 'no-such-cmd', title: '失敗' });
+    await add(page, { agent: 'custom', command: 'no-such-cmd' });
     await until('見つからないコマンドの案内', async () => /見つかりません/.test(await page.locator('.pane').nth(3).locator('.over').innerText()));
     await page.locator('.pane').nth(3).locator('button', { hasText: '閉じる' }).click();
 
@@ -110,10 +151,90 @@ const add = async (page, { agent = 'claude', place, dir, title, command }) => {
     await page.locator('.pane').nth(0).locator('button', { hasText: '閉じる' }).click();
     await page.click('#c-yes');
     await until('確認してから閉じる', async () => (await page.locator('.pane').count()) === 2);
+
+    // 新しく作る: 置き場の下にフォルダができて、そこで動く
+    await add(page, { mode: 'new', name: 'tool-a' });
+    await until('新しく作ったフォルダで起動', async () => /ARGS:--session-id/.test(await text(page, 2)));
+    assert.ok(fs.statSync(path.join(tmp, 'agent-work', 'tool-a')).isDirectory());
+    assert.match(await page.locator('.pane').nth(2).locator('.where').innerText(), /agent-work.tool-a$/); console.log('ok 新規フォルダ');
+
+    // リポジトリで作業: 本体はそのままに、worktree を作ってそこで動く
+    makeRepo(path.join(tmp, 'agent-work', 'repos', 'my-repo'));
+    await add(page, { mode: 'repo', repo: 'someone/my-repo', shot: '4-dialog-repo.png' });
+    await until('worktree で起動', async () => /ARGS:--session-id/.test(await text(page, 3)));
+    const wts = fs.readdirSync(path.join(tmp, 'agent-work', 'repos', 'my-repo-worktrees'));
+    assert.equal(wts.length, 1); assert.match(wts[0], /^toban-[0-9a-f]{8}$/);
+    assert.ok(fs.existsSync(path.join(tmp, 'agent-work', 'repos', 'my-repo-worktrees', wts[0], 'README.md')));
+    assert.match(git('-C', path.join(tmp, 'agent-work', 'repos', 'my-repo'), 'status', '-sb'), /^## main/); console.log('ok 本体は main のまま');
+
+    // SSH 接続先でも同じ: ~/agent-work/<名前> と ~/apps/<repo>-worktrees/toban-…
+    await add(page, { place: target, mode: 'new', name: remoteName, agent: 'custom', command: 'pwd; sleep 30' });
+    await until('接続先で新規フォルダ', async () => (await text(page, 4)).includes(`${rhome}/agent-work/${remoteName}`));
+    makeRepo(`${rhome}/apps/${remoteName}`);
+    await add(page, { place: target, mode: 'repo', repo: `someone/${remoteName}`, agent: 'custom', command: 'pwd; git status -sb; sleep 30' });
+    await until('接続先で worktree', async () => new RegExp(`${rhome}/apps/${remoteName}-worktrees/toban-[0-9a-f]{8}## HEAD \\(no branch\\)`).test((await text(page, 5)).replace(/\n/g, '')));
+    await page.screenshot({ path: path.join(shots, '5-new-modes.png') });
+
+    // IssueDeck のセッション: 端末に選択肢が無くても、会話ログで計画の答え待ちを知り、IssueDeck へ案内する
+    const issueDir = path.join(tmp, 'issue-wt'); fs.mkdirSync(issueDir);
+    git('init', '-q', issueDir); git('-C', issueDir, 'remote', 'add', 'origin', 'https://github.com/someone/sample.git');
+    fs.mkdirSync(issueLog, { recursive: true });
+    const log = path.join(issueLog, 's.jsonl');
+    fs.writeFileSync(log, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'q1', name: 'ExitPlanMode', input: { plan: '# Issue 246 の計画' } }] } }) + '\n');
+    // 本文に番号付きの並びがあり、作業中の表示の経過秒が動き続ける画面
+    tm('new-session', '-d', '-s', 'sample-issue-246', '-c', issueDir, `printf '1. 調べる\\n2. 直す\\n'; i=0; while [ $i -lt 600 ]; do i=$((i+1)); printf '\\r✻ Running PreToolUse hook… (%ds)' $i; sleep 1; done`);
+    await page.locator('#hosts button', { hasText: '更新' }).click();
+    await page.locator('#hosts .list button', { hasText: 'sample-issue-246' }).click();
+    const ip = page.locator('.pane').nth(6);
+    await until('IssueDeck のペイン名', async () => (await ip.locator('.title').innerText()) === '#246 sample');
+    await until('会話ログで確認待ちになる', async () => (await status(page, 6)) === 'waiting', 20000);
+    assert.match(await ip.locator('.card-body').innerText(), /Issue 246 の計画/);
+    await sleep(1500);
+    for (let i = 0; i < 20; i++) {
+      assert.equal(await status(page, 6), 'waiting');
+      assert.equal(await ip.locator('.card-body').count(), 1);
+      await sleep(300);
+    }
+    console.log('ok 番号付きの並びと作業中の表示があっても確認待ちのまま');
+    await toggleMaxShot(page, 6, '6-issuedeck-card.png');
+
+    // 「IssueDeck で答える」: 初回は IssueDeck の場所を聞き、右の枠に Issue を開く（Toban の画面に重ねた別の WebContents）
+    await ip.locator('button', { hasText: '拡大' }).click();
+    await ip.locator('.card button', { hasText: 'IssueDeck で答える' }).click();
+    await until('場所を聞かれる', () => page.locator('#dlg-deck').isVisible());
+    await page.fill('#d-url', 'ftp://x'); await page.click('#dlg-deck button[type=submit]');
+    assert.match(await page.locator('#deck-error').innerText(), /https/);
+    await page.fill('#d-url', `http://127.0.0.1:${deckPort()}/`); await page.click('#dlg-deck button[type=submit]');
+    await until('カードのリンクが変わる', async () => (await ip.locator('.card button', { hasText: 'IssueDeck で答える' }).getAttribute('title')) === `http://127.0.0.1:${deckPort()}/issues/someone/sample/246`);
+    const deckView = () => app.evaluate(({ BrowserWindow }) => {
+      const v = BrowserWindow.getAllWindows()[0].contentView.children[0];
+      return v && { url: v.webContents.getURL(), bounds: v.getBounds(), visible: v.getVisible() };
+    });
+    await until('IssueDeck の Issue が開く', async () => (await deckView())?.url.endsWith('/issues/someone/sample/246'));
+    await until('枠に重なる', async () => {
+      const [d, r] = [await deckView(), await page.locator('#deck-body').boundingBox()];
+      return d.visible && Math.abs(d.bounds.x - r.x) <= 1 && Math.abs(d.bounds.width - r.width) <= 1 && d.bounds.height > 300;
+    });
+    assert.match(await page.locator('#deck-url').innerText(), /\/issues\/someone\/sample\/246$/);
+    await page.screenshot({ path: path.join(shots, '7-deck-app.png') });
+    fs.writeFileSync(path.join(shots, '7-deck-view.png'), await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].contentView.children[0].webContents.capturePage()).toPNG().toString('base64')), 'base64');
+    fs.writeFileSync(path.join(shots, '7-deck-bounds.json'), JSON.stringify((await deckView()).bounds));
+    await page.click('#new');
+    await until('ダイアログの間は隠れる', async () => !(await deckView()).visible);
+    await page.keyboard.press('Escape');
+    await until('閉じると戻る', async () => (await deckView()).visible);
+    await page.click('#deck-close');
+    await until('枠を閉じると消える', async () => !(await deckView()).visible && await page.locator('#deck').isHidden());
+    await ip.locator('button', { hasText: '戻す' }).click();
+    fs.appendFileSync(log, JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'ok' }] } }) + '\n');
+    await until('IssueDeck で答えると確認待ちが解ける', async () => (await status(page, 6)) !== 'waiting' && (await ip.locator('.card').count()) === 0, 20000);
   } catch (e) { await page.screenshot({ path: path.join(shots, 'fail.png') }).catch(() => {}); console.error(e); process.exitCode = 1; }
   finally {
-    await app.close().catch(() => {}); sshd.kill();
-    for (const s of tm('ls', '-F', '#{session_name}').trim().split('\n')) if (/^(sample-issue-245|toban-custom-)/.test(s)) tm('kill-session', '-t', `=${s}`);
+    await app.close().catch(() => {}); sshd.kill(); deckServer.close();
+    for (const s of tm('ls', '-F', '#{session_name}').trim().split('\n')) if (/^(sample-issue-24[56]|toban-custom-)/.test(s)) tm('kill-session', '-t', `=${s}`);
+    fs.rmSync(issueLog, { recursive: true, force: true });
+    for (const d of [`${rhome}/agent-work/${remoteName}`, ...['', '-origin.git', '-worktrees'].map((x) => `${rhome}/apps/${remoteName}${x}`)]) fs.rmSync(d, { recursive: true, force: true });
+    for (const d of ['apps', 'agent-work']) try { fs.rmdirSync(path.join(rhome, d)); } catch { /* 元からあるか、中身がある */ }
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 })();
