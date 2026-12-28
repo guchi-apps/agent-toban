@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
-const { parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, endSessionScript, issueTitleScript } = require('../src/spec');
+const { parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, endSessionScript, issueTitleScript, limiter } = require('../src/spec');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
 const { classify, choices, confirmText, agentTitle } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
@@ -258,4 +258,19 @@ test('接続先の一覧のスクリプトが、タイトルと最初の指示�
 test('Issue の見出しを読むコマンドは、指定を検査してから組み立てる', () => {
   assert.match(issueTitleScript({ repo: 'example/blog', number: 56 }), /gh api 'repos\/example\/blog\/issues\/56' --jq \.title/);
   for (const i of [{ repo: "a/b'; rm", number: 1 }, { repo: 'a/b', number: '1' }, { repo: 'a/b', number: 0 }]) assert.throws(() => issueTitleScript(i));
+});
+
+test('同時に動かす数を抑え、失敗しても次が動く', async () => {
+  const slot = limiter(2);
+  let active = 0, peak = 0;
+  const job = (fail) => slot(async () => {
+    peak = Math.max(peak, ++active);
+    await new Promise((r) => setTimeout(r, 5));
+    active--;
+    if (fail) throw new Error('ng');
+    return 'ok';
+  });
+  const res = await Promise.allSettled([job(true), job(), job(true), job(), job()]);
+  assert.equal(peak, 2);
+  assert.deepEqual(res.map((r) => r.status), ['rejected', 'fulfilled', 'rejected', 'fulfilled', 'fulfilled']);
 });
