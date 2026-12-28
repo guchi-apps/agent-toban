@@ -3,7 +3,7 @@ const test = require('node:test'), assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
 const { buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT } = require('../src/spec');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
-const { classify, choices } = require('../src/classify');
+const { classify, choices, confirmText } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
 
 test('Windowsでは cmd.exe 経由で起動し、再開時は同じ会話を開く', () => {
@@ -86,6 +86,16 @@ test('画面から選択肢を拾う', () => {
   assert.deepEqual(choices('Overwrite? (y/n)').options.map((o) => o.key), ['y\r', 'n\r']);
   assert.equal(choices('❯ 1. Only one'), null);
   assert.equal(choices('作業が終わりました'), null);
+  // 選んでいる印の有無で、本文の番号の並びと区別する
+  assert.equal(choices('❯ 1. Yes\n  2. No').cursor, true);
+  assert.equal(choices('› 1. Yes\n  2. No').cursor, true);
+  for (const body of ['1. 調べる\n2. 直す', '● 1. 調べる\n  2. 直す', '> 1. 調べる\n  2. 直す']) assert.equal(choices(body).cursor, false, body);
+});
+test('確認の比較は、離れた上の本文の違いも拾い、点滅や件数の表示は無視する', () => {
+  const screen = (head, mark = '●', n = 3) => [`${mark} Bash(${head})`, ...Array.from({ length: 20 }, (_, i) => `  line ${i}`), `  ${n} tool uses · ${n}.2k tokens`, 'Do you want to proceed?', '❯ 1. Yes', '  2. No'].join('\n');
+  assert.notEqual(confirmText(screen('rm a')), confirmText(screen('rm b')));
+  assert.equal(confirmText(screen('rm a')), confirmText(screen('rm a', ' ', 9)));
+  assert.equal(confirmText(screen('rm a')), confirmText(screen('rm a').replace('❯ 1. Yes\n  2.', '  1. Yes\n❯ 2.')));
 });
 test('会話ログから、答えを待っている呼び出しを取り出す', () => {
   const L = (o) => JSON.stringify(o);
@@ -98,6 +108,11 @@ test('会話ログから、答えを待っている呼び出しを取り出す',
   assert.equal(q.kind, 'question'); assert.deepEqual(q.questions[0].options, [{ label: 'A', description: '速い' }, { label: 'B', description: '' }]);
   assert.deepEqual(pendingFromTranscript(use('d', 'Bash', { command: 'rm -rf dist', description: 'x' })), { kind: 'tool', tool: 'Bash', detail: 'rm -rf dist' });
   assert.equal(pendingFromTranscript('not json\n'), null);
+  // 未回答が2件以上あると、端末がどれを確認しているか分からないので内容を返さない
+  const two = [use('e', 'Bash', { command: 'ls' }), use('f', 'Bash', { command: 'rm -rf dist' })].join('\n');
+  assert.deepEqual(pendingFromTranscript(two), { kind: 'multiple', waits: false });
+  assert.deepEqual(pendingFromTranscript(two + '\n' + res('e')), { kind: 'tool', tool: 'Bash', detail: 'rm -rf dist' });
+  assert.deepEqual(pendingFromTranscript(two + '\n' + use('g', 'ExitPlanMode', { plan: 'x' })), { kind: 'multiple', waits: true });
   assert.throws(() => transcriptScript({ sessionId: '../../etc/passwd' }));
 });
 

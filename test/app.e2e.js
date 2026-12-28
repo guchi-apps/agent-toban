@@ -179,13 +179,30 @@ const cardShot = async (page, i, file) => {
     fs.mkdirSync(issueLog, { recursive: true });
     const log = path.join(issueLog, 's.jsonl');
     fs.writeFileSync(log, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'q1', name: 'ExitPlanMode', input: { plan: '# Issue 246 の計画' } }] } }) + '\n');
-    tm('new-session', '-d', '-s', 'sample-issue-246', '-c', issueDir, 'echo Running PreToolUse hook; sleep 600');
+    // 本文に番号付きの並びがあり、作業中の表示の経過秒が動き続ける画面
+    tm('new-session', '-d', '-s', 'sample-issue-246', '-c', issueDir, `printf '1. 調べる\\n2. 直す\\n'; i=0; while [ $i -lt 600 ]; do i=$((i+1)); printf '\\r✻ Running PreToolUse hook… (%ds)' $i; sleep 1; done`);
     await page.locator('#hosts button', { hasText: '更新' }).click();
     await page.locator('#hosts .list button', { hasText: 'sample-issue-246' }).click();
     const ip = page.locator('.pane').nth(6);
     await until('IssueDeck のペイン名', async () => (await ip.locator('.title').innerText()) === '#246 sample');
     await until('会話ログで確認待ちになる', async () => (await status(page, 6)) === 'waiting', 20000);
     assert.match(await ip.locator('.card-body').innerText(), /Issue 246 の計画/);
+    await sleep(1500);
+    for (let i = 0; i < 20; i++) {
+      assert.equal(await status(page, 6), 'waiting');
+      assert.equal(await ip.locator('.card-body').count(), 1);
+      await sleep(300);
+    }
+    console.log('ok 番号付きの並びと作業中の表示があっても確認待ちのまま');
+    assert.equal(await ip.locator('.card-acts button').count(), 1); // 「IssueDeck で答える」だけ
+    assert.match(await ip.locator('.card-acts .note').innerText(), /IssueDeck の返事を待っています/);
+    console.log('ok 本文の番号の並びはボタンにしない');
+    // 会話ログの取得が一度失敗しても、確認待ちは外れない
+    const sshWrap = fs.readFileSync(path.join(bin, 'ssh'), 'utf8');
+    fs.writeFileSync(path.join(bin, 'ssh'), '#!/bin/sh\nexit 255\n');
+    for (let i = 0; i < 40; i++) { assert.equal(await status(page, 6), 'waiting'); await sleep(300); }
+    fs.writeFileSync(path.join(bin, 'ssh'), sshWrap);
+    console.log('ok 取得に失敗しても確認待ちのまま');
     await cardShot(page, 6, '6-issuedeck-card.png');
 
     // 「IssueDeck で答える」: 初回は IssueDeck の場所を聞き、左の枠に Issue を開く（Toban の画面に重ねた別の WebContents）
@@ -205,6 +222,11 @@ const cardShot = async (page, i, file) => {
       return d.visible && Math.abs(d.bounds.x - r.x) <= 1 && Math.abs(d.bounds.width - r.width) <= 1 && d.bounds.height > 300;
     });
     assert.match(await page.locator('#deck-url').innerText(), /\/issues\/someone\/sample\/246$/);
+    const inDeck = (js) => app.evaluate(({ BrowserWindow }, code) => BrowserWindow.getAllWindows()[0].contentView.children[0].webContents.executeJavaScript(code, true), js);
+    await until('枠のページの読み込み', async () => (await inDeck('document.readyState')) === 'complete');
+    assert.equal(await inDeck('Notification.requestPermission()'), 'denied');
+    assert.equal(await inDeck("navigator.permissions.query({ name: 'geolocation' }).then((s) => s.state)"), 'denied');
+    console.log('ok 枠の権限要求は断る');
     await page.screenshot({ path: path.join(shots, '7-deck-app.png') });
     fs.writeFileSync(path.join(shots, '7-deck-view.png'), await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].contentView.children[0].webContents.capturePage()).toPNG().toString('base64')), 'base64');
     fs.writeFileSync(path.join(shots, '7-deck-bounds.json'), JSON.stringify((await deckView()).bounds));
