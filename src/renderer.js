@@ -380,9 +380,27 @@ function font(d) { state.fontSize = Math.min(24, Math.max(8, state.fontSize + d)
 $('#font-down').onclick = () => font(-1);
 $('#font-up').onclick = () => font(1);
 
+/* ---------- 更新 ---------- */
+let version = '';
+function drawUpdate(u) {
+  const text = { checking: '確認しています…', latest: '最新です', error: '更新を確認できません', downloading: `取得中 ${u.percent || 0}%`, ready: '更新の準備ができました' }[u.state];
+  $('#ver-text').textContent = text ? `${version}　${text}` : version;
+  $('#ver-check').hidden = ['checking', 'downloading', 'ready'].includes(u.state);
+  $('#update').hidden = u.state !== 'ready';
+  $('#update').textContent = `再起動して${u.version}に更新`;
+}
+bridge.onUpdate(drawUpdate);
+$('#ver-check').onclick = () => bridge.checkUpdate();
+$('#update').onclick = async () => {
+  const n = [...views.values()].filter((v) => v.running && v.pane.place !== 'ssh').length;
+  if (n && !(await confirmBox('再起動して更新しますか？', `このPCで動いているエージェント ${n}件は、作業中でも止まります。SSH接続先のエージェントは動き続けます。`, '再起動して更新'))) return;
+  await bridge.save(state);
+  bridge.installUpdate();
+};
+
 /* ---------- 起動 ---------- */
 (async () => {
-  const r = await bridge.load(); home = r.home;
+  const r = await bridge.load(); home = r.home; version = r.version; drawUpdate(r.update);
   if (r.data) state = { ...state, ...r.data };
   for (const p of state.panes) mount(p);
   layout();

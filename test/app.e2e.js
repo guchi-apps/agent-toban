@@ -1,9 +1,9 @@
 'use strict';
-// 実際のアプリを起動し、本物の sshd と tmux につないで一通り操作する（Linux・root 環境用）
+// 実際のアプリを起動し、本物の sshd と tmux につないで一通り操作する（Linux 用）
 const { _electron } = require('playwright');
 const { execFileSync, spawn } = require('node:child_process');
 const assert = require('node:assert'), fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'deck-')), bin = path.join(tmp, 'bin'), proj = path.join(tmp, 'my-app');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-')), bin = path.join(tmp, 'bin'), proj = path.join(tmp, 'my-app');
 const shots = process.env.SHOTS || tmp;
 const tm = (...a) => execFileSync('tmux', a).toString();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -22,7 +22,8 @@ const port = 22022;
 execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', path.join(tmp, 'k')]);
 execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', path.join(tmp, 'hk')]);
 fs.copyFileSync(path.join(tmp, 'k.pub'), path.join(tmp, 'ak'));
-fs.mkdirSync('/run/sshd', { recursive: true });
+if (process.getuid() === 0) fs.mkdirSync('/run/sshd', { recursive: true });
+const target = `${os.userInfo().username}@127.0.0.1`;
 const sshd = spawn('/usr/sbin/sshd', ['-D', '-f', '/dev/null', '-p', port, '-h', path.join(tmp, 'hk'), '-o', `AuthorizedKeysFile=${tmp}/ak`, '-o', 'StrictModes=no', '-o', 'ListenAddress=127.0.0.1', '-o', 'PidFile=none'], { stdio: 'ignore' });
 fs.writeFileSync(path.join(bin, 'ssh'), `#!/bin/sh\nexec /usr/bin/ssh -p ${port} -i ${tmp}/k -o UserKnownHostsFile=${tmp}/kh "$@"\n`, { mode: 0o755 });
 
@@ -64,13 +65,13 @@ const add = async (page, { agent = 'claude', place, dir, title, command }) => {
     await until('入力が届く', async () => /GOT:hello/.test(await text(page, 0)));
     await until('待機中になる', async () => (await status(page, 0)) === 'idle');
 
-    await page.click('#add-host'); await page.fill('#h-name', 'サブPC'); await page.fill('#h-target', 'root@127.0.0.1'); await page.click('#dlg-host button[type=submit]');
+    await page.click('#add-host'); await page.fill('#h-name', 'サブPC'); await page.fill('#h-target', target); await page.click('#dlg-host button[type=submit]');
     const remoteBtn = page.locator('#hosts .list button', { hasText: 'sample-issue-245' });
     await until('接続先の既存セッションが確認待ちとして出る', async () => (await remoteBtn.getAttribute('data-s')) === 'waiting');
     await remoteBtn.click();
     await until('既存セッションを開き、確認待ちになる', async () => (await status(page, 1)) === 'waiting');
 
-    await add(page, { place: 'root@127.0.0.1', dir: '~', agent: 'custom', command: `${bin}/claude --x 'a b'`, title: '遠隔の新規' });
+    await add(page, { place: target, dir: '~', agent: 'custom', command: `${bin}/claude --x 'a b'`, title: '遠隔の新規' });
     await until('接続先で新規起動', async () => /ARGS:--x a b/.test(await text(page, 2)));
 
     await add(page, { dir: proj, title: '2つ目' });

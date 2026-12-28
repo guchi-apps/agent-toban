@@ -23,6 +23,9 @@ button.danger { background: var(--stop); color: #2b0f0a; font-weight: 700; }
 #side { background: var(--panel); padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
 #new { padding: 9px; flex: none; }
 #add-host { align-self: flex-start; padding: 4px 6px; }
+#ver { margin-top: auto; display: flex; align-items: center; justify-content: space-between; color: var(--dim); font-size: 12px; padding-left: 6px; }
+#ver button { padding: 3px 6px; font-size: 12px; }
+#update { flex: none; padding: 5px 12px; }
 #hosts { display: grid; gap: 18px; }
 h2 { font-size: 12px; font-weight: 400; color: var(--dim); margin: 0 0 4px; }
 .host-head { display: flex; align-items: center; gap: 2px; }

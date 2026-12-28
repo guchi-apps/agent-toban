@@ -1,0 +1,42 @@
+name: Release artifacts
+
+# main へのマージで、Windows用インストーラを GitHub Releases に公開する。入っているアプリはここを見て更新する。
+# **ファイル名は変えない**（issue-deck が公開の完了をこの名前で確かめる。pi0w と同じ方式で、deploy.yml は置かない）
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-artifacts
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    uses: ./.github/workflows/windows.yml
+
+  release:
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: out
+      - name: Releaseを公開する
+        run: |
+          TAG="v$(node -p "require('./package.json').version")"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::${TAG} は公開済みです。package.json の version を上げてから main へ入れてください"
+            exit 1
+          fi
+          # すべて上げ終わるまで下書きにする（途中の状態をアプリに見せない）
+          gh release create "$TAG" out/* --draft --target "$GITHUB_SHA" --title "Agent Toban ${TAG#v}" --generate-notes
+          gh release edit "$TAG" --draft=false --latest
