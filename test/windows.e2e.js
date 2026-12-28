@@ -74,7 +74,7 @@ const add = async (page, agent, title, command) => {
     await page.keyboard.type('ask'); await page.keyboard.press('Enter');
     await until('確認待ちになる', async () => (await status(page, 0)) === 'waiting');
     await add(page, 'shell', 'PowerShell');
-    await until('PowerShellが開く', async () => /PS .*>/.test(await text(page, 1)));
+    await until('PowerShellが開く', async () => /PSC:.*>/.test(await flat(page, 1)));
     await page.keyboard.type('echo ("ni" + "hao")'); await page.keyboard.press('Enter');
     await until('PowerShellで実行できる', async () => /nihao/.test(await text(page, 1)));
     await add(page, 'custom', '失敗', 'no-such-cmd');

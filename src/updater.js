@@ -13,6 +13,7 @@ function createUpdater(send) {
   const { autoUpdater } = require('electron-updater');
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = false;
+  autoUpdater.disableWebInstaller = true;
   autoUpdater.on('update-available', (i) => set({ state: 'downloading', version: i.version, percent: 0 }));
   autoUpdater.on('download-progress', (p) => set({ ...status, percent: Math.floor(p.percent) }));
   autoUpdater.on('update-not-available', () => set({ state: 'latest' }));

@@ -6,8 +6,8 @@ name: Release develop to main
 # 実在するリポジトリにだけ出る。
 # issue-deck の雛形（workflows/v61）から作成。
 #
-# バンプPRはCI通過後にdevelopへ自動マージする。バンプPRがdevelopへマージされてバージョンが
-# 変わると、push(develop, paths)で本ワークフローが再度起動し、develop→mainのPRを自動作成する。
+# このアプリは公開画面の「公開する」（新方式）で公開する。pushでジョブが動くのは、旧方式のバンプPR
+# （release/vX.Y.Z）がdevelopへマージされたときだけ（旧方式へ戻すと develop→main のPRを自動作成する）。
 # **develop→mainの実際のマージは自動マージ不可カテゴリに該当するため人間が手動で行う。**
 #
 # バンプPRの作成は人間の確認なしに走るため、scheduleでの自動起動はしない。
@@ -51,6 +51,10 @@ concurrency:
 
 jobs:
   release:
+    if: >-
+      github.event_name != 'push' ||
+      (startsWith(github.event.head_commit.message, 'Merge pull request #') &&
+      contains(github.event.head_commit.message, '/release/v'))
     uses: guchi-apps/issue-deck/.github/workflows/reusable-release-develop-to-main.yml@workflows/v61
     # バージョンの読み書きに関する3つのinput（version-file・version-query・bump-command）は
     # すべて既定値でよい。ルートのpackage.jsonに version を持ち、`preversion`を持たないため。
