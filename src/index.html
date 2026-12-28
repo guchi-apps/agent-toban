@@ -11,17 +11,14 @@
 <aside id="side">
   <button id="new" class="primary" title="Ctrl+Shift+N">エージェントを追加</button>
   <div id="session-list" aria-label="エージェント一覧"></div>
-  <section id="hosts"></section>
-  <button id="add-host" class="quiet">SSH接続先を追加</button>
-  <button id="open-deck" class="quiet" title="Ctrl+Shift+D">IssueDeck を開く</button>
-  <footer id="ver"><span id="ver-text"></span><button id="ver-check" class="quiet">更新を確認</button></footer>
 </aside>
 <main>
   <header id="bar">
     <p id="summary" role="status"></p>
     <button id="update" class="primary" hidden></button>
     <button id="cast-toggle" class="quiet" title="Ctrl+Shift+B">まとめて指示</button>
-    <button id="settings" class="icon" title="表示の設定" aria-label="表示の設定">⚙</button>
+    <button id="open-deck" class="quiet" title="IssueDeck を開く（Ctrl+Shift+D）">IssueDeck</button>
+    <button id="settings" class="icon" title="設定" aria-label="設定">⚙</button>
   </header>
   <div id="grid"></div>
   <div id="empty" hidden>
@@ -116,16 +113,41 @@
   <menu><button value="no" class="quiet">キャンセル</button><button value="yes" class="danger" id="c-yes"></button></menu></form>
 </dialog>
 
-<dialog id="dlg-settings">
-  <form method="dialog">
-    <h1>表示の設定</h1>
-    <div class="field">文字サイズ
-      <div class="seg" role="group" aria-label="文字サイズ">
-        <button type="button" id="font-down" aria-label="文字を小さく">A−</button><button type="button" id="font-up" aria-label="文字を大きく">A＋</button>
+<dialog id="dlg-settings" aria-labelledby="set-title">
+  <header><h1 id="set-title">設定</h1><button type="button" class="icon" data-close title="閉じる" aria-label="閉じる">×</button></header>
+  <div class="set-body" tabindex="-1" autofocus>
+    <section>
+      <h2>表示</h2>
+      <div class="box">
+        <div class="set-row">
+          <div class="t"><b>文字サイズ</b><small>エージェントの画面の文字</small></div>
+          <div class="seg" role="group" aria-label="文字サイズ">
+            <button type="button" id="font-down" aria-label="文字を小さく">A−</button><output id="font-size"></output><button type="button" id="font-up" aria-label="文字を大きく">A＋</button>
+          </div>
+        </div>
+        <div id="font-sample" aria-hidden="true">$ npm test　✓ 12 passed　日本語の見え方</div>
       </div>
-    </div>
-    <menu><button type="button" class="primary" data-close>閉じる</button></menu>
-  </form>
+    </section>
+    <section>
+      <h2>SSH接続先</h2>
+      <div class="box">
+        <div id="hosts"></div>
+        <div class="set-row"><button type="button" id="add-host" class="quiet">＋ SSH接続先を追加</button></div>
+      </div>
+    </section>
+    <section>
+      <h2>IssueDeck</h2>
+      <div class="box">
+        <div class="set-row"><div class="t"><b>場所</b><small id="set-deck-url"></small></div><button type="button" id="set-deck"></button></div>
+      </div>
+    </section>
+    <section>
+      <h2>このアプリ</h2>
+      <div class="box">
+        <div class="set-row"><div class="t"><b id="ver-name"></b><small id="ver-text"></small></div><button type="button" id="ver-check">更新を確認</button></div>
+      </div>
+    </section>
+  </div>
 </dialog>
 
 <script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>

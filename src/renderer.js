@@ -425,12 +425,21 @@ function restItem({ h, s }) {
 }
 function hostRow(h) {
   const r = remote.get(h.target) || {};
-  const row = el('div', { className: 'host' }, el('span', { className: 'name', textContent: h.name, title: h.target }),
-    el('button', { className: 'quiet', textContent: '更新', onclick: () => refreshHost(h.target) }),
-    el('button', { className: 'quiet', textContent: '削除', onclick: () => removeHost(h) }));
-  const note = r.error ? el('p', { className: 'note bad', textContent: `接続できません: ${r.error}` })
-    : !r.sessions ? el('p', { className: 'note', textContent: '確認しています…' }) : '';
-  return el('div', {}, row, note);
+  const [mark, note] = r.error ? ['bad', `接続できません: ${r.error}`] : r.sessions ? ['ok', `${h.target}・接続できています`] : ['', `${h.target}・確認しています…`];
+  return el('div', { className: 'set-row host' }, el('span', { className: `led ${mark}` }),
+    el('div', { className: 't' }, el('b', { textContent: h.name, title: h.target }), el('small', { className: mark === 'bad' ? 'bad' : '', textContent: note })),
+    el('button', { type: 'button', className: 'quiet', textContent: '更新', onclick: () => refreshHost(h.target) }),
+    el('button', { type: 'button', className: 'quiet', textContent: '削除', onclick: () => removeHost(h) }));
+}
+// 一覧の描き直しのたびに作り直すとボタンの焦点が外れるので、中身が変わったときだけ描く
+let hostsKey = '';
+function drawHosts() {
+  const key = JSON.stringify(state.hosts.map((h) => { const r = remote.get(h.target); return [h.name, h.target, r?.error, !!r?.sessions]; }));
+  if (key === hostsKey) return;
+  hostsKey = key;
+  $('#hosts').replaceChildren(...state.hosts.map(hostRow));
+  const bad = state.hosts.some((h) => remote.get(h.target)?.error), label = bad ? '設定（接続できない接続先があります）' : '設定';
+  const b = $('#settings'); b.classList.toggle('bad', bad); b.title = label; b.setAttribute('aria-label', label);
 }
 let sideQueued = false;
 function renderSide() { if (!sideQueued) { sideQueued = true; requestAnimationFrame(() => { sideQueued = false; drawSide(); }); } }
@@ -441,7 +450,7 @@ function drawSide() {
     el('h2', { textContent: g.name, title: g.repo || 'リポジトリが分からないもの' }),
     el('ul', { className: 'list' }, ...g.panes.filter((p) => views.has(p.id)).map((p) => paneItem(p, g.repo)), ...g.rest.map(restItem)),
   )) : [el('p', { className: 'note', textContent: '開いているエージェントはありません' })]));
-  $('#hosts').replaceChildren(...(state.hosts.length ? [el('h2', { textContent: '接続先' }), ...state.hosts.map(hostRow)] : []));
+  drawHosts();
 
   const c = (s) => vs.filter((v) => v.status === s).length;
   const sum = $('#summary'); sum.replaceChildren();
@@ -872,10 +881,16 @@ function keyInTerm(e, v) {
   if (e.key === 'Enter' && e.shiftKey && !e.isComposing) { e.preventDefault(); if (v.running) bridge.write(v.pane.id, '\n'); return false; }
   return true;
 }
-function font(d) { state.fontSize = Math.min(24, Math.max(8, state.fontSize + d)); for (const v of views.values()) { v.term.options.fontSize = state.fontSize; refit(v); } save(); }
+function drawFont() { $('#font-size').textContent = state.fontSize; $('#font-sample').style.fontSize = `${state.fontSize}px`; }
+function font(d) { state.fontSize = Math.min(24, Math.max(8, state.fontSize + d)); for (const v of views.values()) { v.term.options.fontSize = state.fontSize; refit(v); } drawFont(); save(); }
 $('#font-down').onclick = () => font(-1);
 $('#font-up').onclick = () => font(1);
-$('#settings').onclick = () => $('#dlg-settings').showModal();
+function drawDeckPlace() {
+  $('#set-deck-url').textContent = state.issueDeckUrl || '未設定';
+  $('#set-deck').textContent = state.issueDeckUrl ? '変更' : '設定する';
+}
+$('#set-deck').onclick = async () => { if (await askDeckUrl()) drawDeckPlace(); };
+$('#settings').onclick = () => { drawFont(); drawDeckPlace(); $('#dlg-settings').showModal(); };
 
 /* 右一覧の幅を、境界のドラッグで変える */
 const RIGHT_MIN = 220, RIGHT_MAX = 520;
@@ -896,10 +911,12 @@ $('#resizer').addEventListener('pointerdown', (e) => {
 let version = '';
 function drawUpdate(u) {
   const text = { checking: '確認しています…', latest: '最新です', error: '更新を確認できません', downloading: `取得中 ${u.percent || 0}%`, ready: '更新の準備ができました' }[u.state];
-  $('#ver-text').textContent = text ? `${version}　${text}` : version;
+  $('#ver-name').textContent = `Agent Toban ${version}`;
+  $('#ver-text').textContent = text || '';
   $('#ver-check').hidden = ['checking', 'downloading', 'ready'].includes(u.state);
   $('#update').hidden = u.state !== 'ready';
-  $('#update').textContent = `再起動して${u.version}に更新`;
+  $('#update').title = `再起動して${u.version}に更新`;
+  $('#update').replaceChildren(el('span', { className: 'long', textContent: `再起動して${u.version}に` }), '更新');
 }
 bridge.onUpdate(drawUpdate);
 $('#ver-check').onclick = () => bridge.checkUpdate();
