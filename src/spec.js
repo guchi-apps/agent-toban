@@ -17,14 +17,30 @@ function remoteDir(dir) {
   return sq(d);
 }
 
+// 追加するときに選んだモデルとエフォート。指定が無ければ何も付けず、CLI 側の設定に任せる
+// モデル名は "opus[1m]" のような角かっこを含むことがあり、sh に展開されないよう引用符で囲む（cmd.exe でも通る）
+const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/@-]*(\[[A-Za-z0-9]+\])?$/;
+const EFFORT_RE = /^[a-z]+$/;
+function agentOptions(p) {
+  let out = '';
+  if (p.model) {
+    if (!MODEL_RE.test(p.model)) throw new Error(`モデル名に使えない文字があります: ${p.model}`);
+    out += ` --model ${p.model.includes('[') ? `"${p.model}"` : p.model}`;
+  }
+  if (p.effort && p.agent !== 'gemini') {
+    if (!EFFORT_RE.test(p.effort)) throw new Error(`エフォートの指定が正しくありません: ${p.effort}`);
+    out += p.agent === 'codex' ? ` -c model_reasoning_effort=${p.effort}` : ` --effort ${p.effort}`;
+  }
+  return out;
+}
+
 function agentCommand(p, { resume = false } = {}) {
   const id = UUID_RE.test(p.sessionId || '') ? p.sessionId : null;
   switch (p.agent) {
     case 'claude':
-      if (!id) return 'claude';
-      return resume ? `claude --resume ${id}` : `claude --session-id ${id}`;
-    case 'codex': return resume ? 'codex resume' : 'codex';
-    case 'gemini': return resume ? 'gemini --resume latest' : 'gemini';
+      return `claude${id ? ` ${resume ? '--resume' : '--session-id'} ${id}` : ''}${agentOptions(p)}`;
+    case 'codex': return `codex${resume ? ' resume' : ''}${agentOptions(p)}`;
+    case 'gemini': return `gemini${resume ? ' --resume latest' : ''}${agentOptions(p)}`;
     case 'custom': {
       const c = (p.command || '').trim();
       if (!c || /[\r\n]/.test(c)) throw new Error('実行するコマンドを1行で入力してください。');

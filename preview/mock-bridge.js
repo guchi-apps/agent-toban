@@ -8,7 +8,7 @@
   const intro = `${b}Claude Code${r} ${d}（見本）${r}\r\n\r\n`;
   const pane = (id, title, agent, place, dir, more) => ({ id, title, agent, place: place ? 'ssh' : 'local', host: place, dir, tmux: id, sessionId: id, ...more });
   const panes = [
-    pane('wait', '予約サイト #12', 'claude', 'me@subpc', '~/apps/booking', { repo: 'example/booking' }),
+    pane('wait', '予約サイト #12', 'claude', 'me@subpc', '~/apps/booking', { repo: 'example/booking', model: 'opus', effort: 'high' }),
     pane('plan', '#56 blog', 'shell', 'me@subpc', '~/apps/blog-worktrees/issue-56', { attach: true, tmux: 'blog-issue-56', issue: { repo: 'example/blog', number: 56 } }),
     pane('busy', 'tools · Claude Code', 'claude', 'me@subpc', '~/apps/tools', { repo: 'example/tools' }),
     pane('done', 'booking · Codex', 'codex', '', 'D:\\work\\booking'),
@@ -45,7 +45,7 @@
     listRepos: async (h) => (h === 'me@macmini' ? { reason: 'auth', error: 'To get started with GitHub CLI, please run:  gh auth login' } : { repos }),
     load: async () => ({
       home: 'C:\\Users\\me', workRoot: 'C:\\Users\\me\\agent-work', sep: '\\', version: '1.2.3', update: { state: empty ? 'latest' : 'ready', version: '1.3.0' },
-      data: { hosts: [{ name: 'サブPC', target: 'me@subpc' }, { name: 'Mac mini', target: 'me@macmini' }], panes: empty ? [] : panes, columns: 0, fontSize: 13, recent: [{ place: 'local', dir: 'D:\\work\\kakeibo' }], recentRepos: ['example/blog'], issueDeckUrl: 'https://issuedeck.example.com' },
+      data: { hosts: [{ name: 'サブPC', target: 'me@subpc' }, { name: 'Mac mini', target: 'me@macmini' }], panes: empty ? [] : panes, columns: 0, fontSize: 13, recent: [{ place: 'local', dir: 'D:\\work\\kakeibo' }], recentRepos: ['example/blog'], lastNew: { options: { claude: { model: 'opus', effort: 'high' } } }, issueDeckUrl: 'https://issuedeck.example.com' },
     }),
     save: async () => {}, resize() {}, copy() {}, paste() {},
     saveFile: async (_p, name) => `/tmp/agent-toban-paste/toban-paste-sample-${name}`, notify() {}, onFocusPane() {}, checkUpdate: () => onUpdate({ state: 'latest' }), installUpdate: async () => true,

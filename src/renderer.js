@@ -3,6 +3,13 @@
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const AGENTS = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini', shell: 'ターミナル', custom: 'その他' };
+// 追加するときに選べるモデルの候補とエフォート。モデルは候補に無い名前も入力できる
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const AGENT_OPTS = {
+  claude: { models: ['fable', 'opus', 'sonnet', 'haiku'], efforts: EFFORTS },
+  codex: { models: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna'], efforts: EFFORTS },
+  gemini: { models: ['auto', 'pro', 'flash', 'flash-lite'], efforts: [] },
+};
 const STATUS = { starting: '起動中', busy: '作業中', waiting: '確認待ち', done: '完了', idle: '待機中', stopped: '停止' };
 const THEME = {
   background: '#0c0f14', foreground: '#d7dde6', cursor: '#d7dde6', cursorAccent: '#0c0f14', selectionBackground: '#2b3550',
@@ -21,6 +28,7 @@ function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => bridge.s
 const cleanErr = (e) => String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 const hostName = (t) => state.hosts.find((h) => h.target === t)?.name || t;
 const deviceOf = (p) => (p.place === 'ssh' ? hostName(p.host) : 'このPC');
+const optsText = (p) => { const o = [p.model, p.effort].filter(Boolean).join(' / '); return o ? `\n起動時の指定: ${o}` : ''; };
 const placeText = (p) => (p.place === 'ssh' ? hostName(p.host) + (p.dir ? `  ${p.dir}` : '') : p.dir || home);
 
 /* ---------- ペイン ---------- */
@@ -43,7 +51,7 @@ function mount(pane) {
   const closeBtn = el('button', { textContent: '閉じる', title: pane.place === 'ssh' ? '画面から外します。エージェントは動き続けます' : '', onclick: () => removePane(pane.id) });
   const endBtn = el('button', { className: 'end', textContent: '終了する', title: 'エージェントを止めます', onclick: () => endPane(pane.id) });
   const head = el('header', {}, el('span', { className: 'lamp' }), title,
-    el('span', { className: 'where', textContent: placeText(pane), title: placeText(pane) }), st, closeBtn, endBtn);
+    el('span', { className: 'where', textContent: placeText(pane), title: placeText(pane) + optsText(pane) }), st, closeBtn, endBtn);
   const box = el('div', { className: 'term' });
   const root = el('section', { className: 'pane' }, head, box);
   root.dataset.id = pane.id;
@@ -400,7 +408,7 @@ function paneItem(p, repo) {
   const v = views.get(p.id);
   const { num, name } = paneLabel(p, repo);
   const full = [num, name].filter(Boolean).join(' ');
-  const li = item({ status: v.status, num, name, device: deviceOf(p), tip: `${full}\n${full === p.title ? '' : `${p.title}\n`}${placeText(p)}`, onclick: () => focusPane(p.id), current: p.id === focused });
+  const li = item({ status: v.status, num, name, device: deviceOf(p), tip: `${full}\n${full === p.title ? '' : `${p.title}\n`}${placeText(p)}${optsText(p)}`, onclick: () => focusPane(p.id), current: p.id === focused });
   li.firstChild.dataset.pane = p.id;
   return li;
 }
@@ -613,8 +621,25 @@ function syncNew() {
   else if (ssh && /^~\/apps\/[^/]+\/?$/.test(p.dir)) w.replaceChildren(el('span', { className: 'warn', textContent: 'ここは IssueDeck のレビュー・統合用の本体フォルダです。「リポジトリで作業」なら作業用コピーを作ります。' }));
   else w.replaceChildren(p.dir ? '' : `空欄なら ${ssh ? 'ホームフォルダ' : home} で動かします。`);
 }
+// モデルとエフォートは種類ごとに覚える。ダイアログの中で種類を切り替えても、入れた値は残す
+let newOpts = {};
+function drawOpts() {
+  const agent = agentVal(), o = AGENT_OPTS[agent], cur = newOpts[agent] || {};
+  $('#row-opts').hidden = !o;
+  if (!o) return;
+  $('#row-effort').hidden = !o.efforts.length;
+  $('#models').replaceChildren(...o.models.map((value) => el('option', { value })));
+  $('#f-effort').replaceChildren(el('option', { value: '', textContent: '指定しない' }), ...o.efforts.map((value) => el('option', { value, textContent: value })));
+  $('#f-model').value = cur.model || '';
+  $('#f-effort').value = o.efforts.includes(cur.effort) ? cur.effort : '';
+}
+$('#f-model').oninput = $('#f-effort').onchange = () => {
+  newOpts[agentVal()] = { model: $('#f-model').value.trim(), effort: $('#f-effort').value };
+  $('#new-error').textContent = '';
+};
 function openNew() {
   const last = state.lastNew || {};
+  newOpts = { ...last.options };
   $('#f-place').replaceChildren(el('option', { value: 'local', textContent: 'このPC' }), ...state.hosts.map((h) => el('option', { value: h.target, textContent: `${h.name}（SSH）` })));
   if (last.place && [...$('#f-place').options].some((o) => o.value === last.place)) $('#f-place').value = last.place;
   for (const [name, v] of [['agent', last.agent], ['mode', last.mode]]) { const r = v && $(`input[name=${name}][value=${v}]`); if (r) r.checked = true; }
@@ -622,24 +647,29 @@ function openNew() {
   picked = null; $('#repo-list').scrollTop = 0;
   for (const [k, v] of repoLists) if (v.reason) repoLists.delete(k); // 前回取れなかった場所は、開き直したら読み直す
   $('#f-dir').value = state.recent.find((r) => r.place === $('#f-place').value)?.dir || '';
-  syncNew(); $('#dlg-new').showModal();
+  drawOpts(); syncNew(); $('#dlg-new').showModal();
 }
 $('#f-place').onchange = () => { picked = null; $('#f-dir').value = state.recent.find((r) => r.place === $('#f-place').value)?.dir || ''; syncNew(); };
-$('#f-agent').onchange = $('#f-mode').onchange = syncNew;
+$('#f-agent').onchange = () => { $('#new-error').textContent = ''; drawOpts(); syncNew(); };
+$('#f-mode').onchange = syncNew;
 for (const f of ['#f-name', '#f-repo', '#f-dir']) $(f).oninput = () => { if (f === '#f-repo') { picked = null; $('#repo-list').scrollTop = 0; } $('#new-error').textContent = ''; syncNew(); };
 $('#f-pick').onclick = async () => { const d = await bridge.pickDir($('#f-dir').value); if (d) { $('#f-dir').value = d; syncNew(); } };
 $('#dlg-new form').onsubmit = (e) => {
   e.preventDefault();
   const agent = agentVal(), place = $('#f-place').value, mode = modeVal(), command = $('#f-command').value.trim();
   if (agent === 'custom' && !command) { $('#new-error').textContent = '実行するコマンドを入力してください。'; return; }
+  const { model, effort } = (AGENT_OPTS[agent] && newOpts[agent]) || {};
+  if (model && !/^[A-Za-z0-9][A-Za-z0-9._:\/@-]*(\[[A-Za-z0-9]+\])?$/.test(model)) { $('#new-error').textContent = 'モデル名に使えない文字があります。'; return; }
   const id = crypto.randomUUID(), p = plan(id);
   if (p.error) { $('#new-error').textContent = p.error; return; }
   const pane = { id, title: p.label ? `${p.label} · ${AGENTS[agent]}` : AGENTS[agent], agent, command, dir: p.dir, place: place === 'local' ? 'local' : 'ssh', sessionId: crypto.randomUUID() };
+  if (model) pane.model = model;
+  if (effort) pane.effort = effort;
   if (p.prep) pane.prep = p.prep;
   if (p.repo) { pane.repo = p.repo; state.recentRepos = [p.repo, ...state.recentRepos.filter((r) => r !== p.repo)].slice(0, 30); }
   if (pane.place === 'ssh') Object.assign(pane, { host: place, tmux: `toban-${agent}-${id.slice(0, 6)}` });
   if (mode === 'dir' && p.dir) state.recent = [{ place, dir: p.dir }, ...state.recent.filter((r) => r.place !== place || r.dir !== p.dir)].slice(0, 30);
-  state.lastNew = { agent, place, mode };
+  state.lastNew = { agent, place, mode, options: newOpts };
   $('#dlg-new').close(); addPane(pane);
 };
 $('#dlg-host form').onsubmit = (e) => {

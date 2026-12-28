@@ -67,6 +67,11 @@
       <label><input type="radio" name="agent" value="custom"><span>その他</span></label>
     </fieldset>
     <label class="field" id="row-command" hidden>実行するコマンド<input id="f-command" placeholder="aider --model sonnet" spellcheck="false"></label>
+    <div class="cols" id="row-opts">
+      <label class="field">モデル<input id="f-model" list="models" placeholder="指定しない" autocomplete="off" spellcheck="false"></label>
+      <label class="field" id="row-effort">エフォート<select id="f-effort"></select></label>
+      <datalist id="models"></datalist>
+    </div>
     <label class="field">動かす場所<select id="f-place"></select></label>
     <fieldset class="choices" id="f-mode">
       <legend>何をする</legend>
