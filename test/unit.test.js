@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
-const { parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT } = require('../src/spec');
+const { parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT } = require('../src/spec');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
 const { classify, choices, confirmText } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
@@ -47,10 +47,10 @@ test('このPCの準備: 新規はフォルダを作り、リポジトリは本�
   assert.deepEqual(localPrep({ prep: 'mkdir', dir: '/w/x' }, path.posix), [{ mkdir: '/w/x' }]);
   const steps = localPrep({ prep: 'worktree', repo: 'a/b', dir: '/w/repos/b-worktrees/toban-1' }, path.posix);
   assert.deepEqual(steps.map((s) => s.git), [
-    ['clone', 'https://github.com/a/b.git', '/w/repos/b'], ['-C', '/w/repos/b', 'fetch', '-q', 'origin'],
+    ['clone', 'https://github.com/a/b.git', '/w/repos/b'], ['-C', '/w/repos/b', 'config', '--get', 'remote.origin.url'], ['-C', '/w/repos/b', 'fetch', '-q', 'origin'],
     ['-C', '/w/repos/b', 'remote', 'set-head', 'origin', '-a'], ['-C', '/w/repos/b', 'worktree', 'add', '-q', '--detach', '/w/repos/b-worktrees/toban-1', 'origin/HEAD']]);
   assert.equal(steps[0].unlessExists, '.git');
-  assert.deepEqual(localPrep({ prep: 'worktree', repo: 'a/b', dir: 'C:\\w\\repos\\b-worktrees\\toban-1' }, path.win32)[1].git.slice(0, 2), ['-C', 'C:\\w\\repos\\b']);
+  assert.deepEqual(localPrep({ prep: 'worktree', repo: 'a/b', dir: 'C:\\w\\repos\\b-worktrees\\toban-1' }, path.win32)[2].git.slice(0, 2), ['-C', 'C:\\w\\repos\\b']);
   assert.throws(() => localPrep({ prep: 'worktree', repo: 'a/b', dir: '/w/elsewhere/toban-1' }, path.posix));
   assert.throws(() => localPrep({ prep: 'worktree', repo: 'bad', dir: '/w/b-worktrees/t' }, path.posix));
   assert.deepEqual(localPrep({ dir: '/w' }), []);
@@ -58,7 +58,7 @@ test('このPCの準備: 新規はフォルダを作り、リポジトリは本�
 test('SSH先の準備: tmux の前に sh で実行され、作業用コピーが既にあれば何もしない', () => {
   const run = (p, extra = '', home = '/nonexistent-home') => {
     const cmd = buildLaunch({ agent: 'shell', place: 'ssh', host: 'u@h', tmux: 't', ...p }, { platform: 'win32' }).args.at(-1);
-    return execFileSync('sh', ['-c', `cd /tmp; git() { echo "git $*"; }; tmux() { echo "tmux $*"; }; ${extra}\n${cmd}`], { env: { HOME: home, PATH: process.env.PATH } }).toString();
+    return execFileSync('sh', ['-c', `cd /tmp; git() { case "$3" in config) echo https://github.com/a/b.git;; *) echo "git $*";; esac; }; tmux() { echo "tmux $*"; }; ${extra}\n${cmd}`], { env: { HOME: home, PATH: process.env.PATH } }).toString();
   };
   const out = run({ prep: 'worktree', repo: 'a/b', dir: '~/apps/b-worktrees/toban-1' });
   assert.equal(out, ['リポジトリを準備しています…', 'git clone https://github.com/a/b.git /nonexistent-home/apps/b',
@@ -182,4 +182,31 @@ test('接続先の一覧取得: gh に引数がそのまま渡り、成功した
   assert.deepEqual(out.slice(0, 3), ['api', '--paginate', 'user/repos?per_page=100&sort=pushed']);
   assert.ok(out.includes('@@END'));
   assert.throws(() => run('gh() { return 4; }'), (e) => e.status === 4);
+});
+
+// [origin の URL, a/b を選んだときに通すか]
+const ORIGINS = [
+  ['https://github.com/a/b.git', true], ['https://github.com/A/B', true], ['https://github.com/a/b/', true], ['https://user:secret@github.com/a/b.git', true],
+  ['git@github.com:a/b.git', true], ['ssh://git@github.com/a/b', true], ['ssh://git@ssh.github.com:443/a/b.git', true],
+  ['git@github-work:a/b.git', true], ['git@github.com-work:a/b.git', true],
+  ['https://github.com/other/b.git', false], ['git@github.com:other/b.git', false], ['https://github.com/a/bb', false],
+  ['https://user:secret@gitlab.com/a/b.git', false], ['git@gitlab.com:a/b.git', false], ['ssh://git@example.com/a/b', false],
+  ['http://github.com/a/b', false], ['/srv/a/b', false], ['C:\\repos\\a\\b', false], ['', false],
+];
+test('本体の origin が選んだリポジトリと違えば止める', () => {
+  for (const [url, ok] of ORIGINS) assert.equal(originRepo(url)?.toLowerCase() === 'a/b', ok, url);
+  assert.doesNotThrow(() => checkOrigin('https://github.com/a/b.git\n', 'A/b', '/w/b'));
+  assert.throws(() => checkOrigin('https://user:secret@github.com/other/b.git', 'a/b', '/w/b'), (e) => e.message.includes('/w/b') && e.message.includes('other/b') && !e.message.includes('secret'));
+});
+test('SSH先でも本体の origin を同じ基準で確かめ、違えば worktree を作らない', () => {
+  const cmd = remotePrep({ prep: 'worktree', repo: 'a/b', dir: '~/apps/b-worktrees/toban-1' });
+  for (const [url, ok] of ORIGINS) {
+    const git = `git() { case "$3" in config) printf '%s\\n' "$ORIGIN";; *) echo "git $3";; esac; }`;
+    let status = 0, out;
+    try { out = execFileSync('sh', ['-c', `cd /tmp; ${git}; ${cmd}`], { env: { HOME: '/nonexistent-home', PATH: process.env.PATH, ORIGIN: url } }).toString(); }
+    catch (e) { status = e.status; out = e.stdout.toString(); }
+    assert.equal(status === 0, ok, url);
+    assert.equal(/git worktree/.test(out), ok, url);
+    if (!ok) assert.ok(out.includes('違うリポジトリ') && !out.includes('secret'), out);
+  }
 });

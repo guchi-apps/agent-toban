@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
-const { buildLaunch, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS } = require('./spec');
+const { buildLaunch, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS } = require('./spec');
 const { createUpdater } = require('./updater');
 
 if (process.env.AGENT_TOBAN_DATA) app.setPath('userData', process.env.AGENT_TOBAN_DATA);
@@ -85,8 +85,8 @@ ipcMain.handle('store:load', () => ({ data: loadStore(), home: os.homedir(), ver
 ipcMain.handle('store:save', (_e, data) => saveStore(data));
 
 const git = (args) => new Promise((resolve, reject) => {
-  execFile('git', args, { timeout: 10 * 60000, windowsHide: true, maxBuffer: 4 << 20 }, (err, _out, stderr) => {
-    if (!err) return resolve();
+  execFile('git', args, { timeout: 10 * 60000, windowsHide: true, maxBuffer: 4 << 20 }, (err, stdout, stderr) => {
+    if (!err) return resolve(stdout);
     if (err.code === 'ENOENT') return reject(new Error('git が見つかりません。Git for Windows をインストールしてください。'));
     reject(new Error(`git ${args[0] === '-C' ? args[2] : args[0]} に失敗しました:\n${sshError(stderr) || err.message}`));
   });
@@ -101,6 +101,7 @@ async function prepare(id, pane) {
   for (const s of localPrep(pane)) {
     if (s.mkdir) { fs.mkdirSync(s.mkdir, { recursive: true }); continue; }
     if (s.unlessExists && fs.existsSync(path.join(s.git[2], s.unlessExists))) continue;
+    if (s.originMustBe) { checkOrigin(await git(s.git).catch(() => ''), s.originMustBe, s.git[1]); continue; }
     try { await git(s.git); } catch (e) { if (!s.optional) throw e; }
   }
 }
