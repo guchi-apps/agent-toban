@@ -19,6 +19,7 @@ while true; do printf '❯ '; IFS= read -r l || exit; case "$l" in
  *plan*) mkdir -p "$HOME/.claude/projects/fake"; printf '%s\n' "$PLAN" >> "$HOME/.claude/projects/fake/$SID.jsonl"
    echo "Would you like to proceed?"; echo "❯ 1. Yes, and auto-accept edits"; echo "  2. Yes, and manually approve edits"; echo "  3. No, keep planning"
    IFS= read -rsn1 a; clear; echo "ANS:$a";;
+ *mouse*) printf '\\033[?1000h\\033[?1006h'; echo "MOUSE-ON";;
  *osc*) printf '\\033]52;c;%s\\007\\n' "$(printf from-term | base64)";;
  *exit*) exit 0;; *) echo "GOT:$l";; esac; done
 `, { mode: 0o755 });
@@ -130,11 +131,22 @@ const copyImage = (page) => page.evaluate(async () => {
     await page.keyboard.type(`osc`); await page.keyboard.press('Enter');
     await until('端末からのコピーがクリップボードに入る', async () => (await clip(({ clipboard }) => clipboard.readText())) === 'from-term');
 
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('mouse'); await page.keyboard.press('Enter');
+    await until('マウスを使う画面にする', async () => /MOUSE-ON/.test(await text(page, 0)));
+    await clip(({ clipboard }) => clipboard.writeText('mouse-paste'));
+    await page.locator('.pane').nth(0).locator('.term').click({ button: 'right' });
+    await until('マウスを使う画面でも右クリックで貼り付く', async () => /mouse-paste/.test(await text(page, 0)));
+    assert.doesNotMatch(await text(page, 0), /\[<2;/); console.log('ok 右クリックは端末の中へ送らない');
+    await page.keyboard.press('Enter');
+
     await page.click('#add-host'); await page.fill('#h-name', 'サブPC'); await page.fill('#h-target', target); await page.click('#dlg-host button[type=submit]');
     const remoteBtn = page.locator('#hosts .list button', { hasText: 'sample-issue-245' });
     await until('接続先の既存セッションが確認待ちとして出る', async () => (await remoteBtn.getAttribute('data-s')) === 'waiting');
     await remoteBtn.click();
     await until('既存セッションを開き、確認待ちになる', async () => (await status(page, 1)) === 'waiting');
+    tm('set-buffer', '-w', 'from-tmux');
+    await until('tmux のコピーがクリップボードに入る', async () => (await clip(({ clipboard }) => clipboard.readText())) === 'from-tmux');
 
     await add(page, { place: target, dir: '~', agent: 'custom', command: `${bin}/claude --x 'a b'` });
     await until('接続先で新規起動', async () => /ARGS:--x a b/.test(await text(page, 2)));
