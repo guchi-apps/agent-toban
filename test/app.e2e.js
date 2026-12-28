@@ -96,6 +96,12 @@ const cardShot = async (page, i, file) => {
   await (await row(page, i)).click();
   await page.screenshot({ path: path.join(shots, file) });
 };
+// 設定画面の「接続先」で一覧を読み直す
+const refreshHosts = async (page) => {
+  await page.click('#settings');
+  await page.locator('#hosts button', { hasText: '更新' }).click();
+  await page.click('#dlg-settings [data-close]');
+};
 // 画像をクリップボードに置く（スクリーンショットを撮った状態）
 const copyImage = (page) => page.evaluate(async () => {
   const c = Object.assign(document.createElement('canvas'), { width: 4, height: 4 });
@@ -151,7 +157,8 @@ const copyImage = (page) => page.evaluate(async () => {
     assert.doesNotMatch(await text(page, 0), /\[<2;/); console.log('ok 右クリックは端末の中へ送らない');
     await page.keyboard.press('Enter');
 
-    await page.click('#add-host'); await page.fill('#h-name', 'サブPC'); await page.fill('#h-target', target); await page.click('#dlg-host button[type=submit]');
+    await page.click('#settings'); await page.click('#add-host'); await page.fill('#h-name', 'サブPC'); await page.fill('#h-target', target); await page.click('#dlg-host button[type=submit]');
+    await page.click('#dlg-settings [data-close]');
     const remoteBtn = page.locator('#session-list button[data-tmux="sample-issue-245"]');
     await until('接続先の既存セッションが確認待ちとして出る', async () => (await remoteBtn.getAttribute('data-s')) === 'waiting');
     await remoteBtn.click();
@@ -194,7 +201,7 @@ const copyImage = (page) => page.evaluate(async () => {
     // 終了する: 確認してから、接続先のセッションごと終わらせる。キャンセルすれば何も起きない
     const gone = `toban-e2e-end-${process.pid}`;
     tm('new-session', '-d', '-s', gone, '-c', proj, `${bin}/claude`);
-    await page.locator('#hosts button', { hasText: '更新' }).click();
+    await refreshHosts(page);
     await page.locator(`#session-list button[data-tmux="${gone}"]`).click();
     await until('終了するセッションを開く', async () => (await page.locator('.pane').count()) === 4);
     const endBtn = page.locator('.pane').nth(3).locator('button', { hasText: '終了する' });
@@ -280,7 +287,7 @@ const copyImage = (page) => page.evaluate(async () => {
     fs.writeFileSync(log, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'q1', name: 'ExitPlanMode', input: { plan: '# Issue 246 の計画' } }] } }) + '\n');
     // 本文に番号付きの並びがあり、作業中の表示の経過秒が動き続ける画面
     tm('new-session', '-d', '-s', 'sample-issue-246', '-c', issueDir, `printf '1. 調べる\\n2. 直す\\n'; i=0; while [ $i -lt 600 ]; do i=$((i+1)); printf '\\r✻ Running PreToolUse hook… (%ds)' $i; sleep 1; done`);
-    await page.locator('#hosts button', { hasText: '更新' }).click();
+    await refreshHosts(page);
     await page.locator('#session-list button[data-tmux="sample-issue-246"]').click();
     const ip = page.locator('.pane').nth(6);
     await until('IssueDeck のペイン名', async () => (await ip.locator('.title').innerText()) === '#246 sample');
