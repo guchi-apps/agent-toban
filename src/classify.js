@@ -65,6 +65,16 @@
     const t = String(raw || '').match(/^[✳\u2800-\u28ff]\s*(.+)$/)?.[1].trim();
     return !t || t === 'Claude Code' || t === name || /^[\w.-]+ #\d+$/.test(t) ? '' : t;
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = { classify, choices, confirmText, agentTitle };
-  else { root.classify = classify; root.choices = choices; root.confirmText = confirmText; root.agentTitle = agentTitle; }
+  // モデルの識別子を画面に出す名前にする。"claude-opus-5-5" → "Claude Opus 5.5"、起動時の指定の "opus[1m]" → "Claude Opus"。
+  // Claude 以外の名前はそのまま返す
+  function modelLabel(id) {
+    const s = String(id || '').replace(/\[[^\]]*\]$/, '');
+    if (/^(fable|opus|sonnet|haiku)$/.test(s)) return `Claude ${s[0].toUpperCase()}${s.slice(1)}`;
+    const m = s.match(/^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?$/) || s.match(/^claude-(\d)(?:-(\d))?-([a-z]+)(?:-\d{8})?$/);
+    if (!m) return s;
+    const [name, major, minor] = /^\d/.test(m[1]) ? [m[3], m[1], m[2]] : [m[1], m[2], m[3]];
+    return `Claude ${name[0].toUpperCase()}${name.slice(1)} ${major}${minor ? `.${minor}` : ''}`;
+  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = { classify, choices, confirmText, agentTitle, modelLabel };
+  else { root.modelLabel = modelLabel; root.classify = classify; root.choices = choices; root.confirmText = confirmText; root.agentTitle = agentTitle; }
 })(typeof window !== 'undefined' ? window : globalThis);

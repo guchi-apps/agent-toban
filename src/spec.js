@@ -190,6 +190,8 @@ function parseRepos(out) {
   return list;
 }
 
+const TRANSCRIPT_BYTES = 512 * 1024;
+
 // 接続先の tmux セッション一覧と、それぞれの画面末尾を1回の ssh で取る。標準入力で sh に渡す。
 // IssueDeck のリモートセッション（"<repo>-remote-…"）は名前を指定して起こすので要約が付かない。
 // 代わりに会話ログから、最初の指示を含むはずの発話の行を渡す
@@ -210,6 +212,14 @@ d=$(printf '%s' "$p" | sed 's/[^A-Za-z0-9]/-/g')
 f=$(ls -t "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/"$d"/*.jsonl 2>/dev/null | head -n 1)
 [ -n "$f" ] && grep -F '"type":"user"' "$f" | grep -v '"tool_use_id"' | head -n 5 | cut -c1-65536 | sed 's/^/@@P|/' ;;
 esac
+# Claude Code が使っているモデル。セッション名から会話を引き、本体の最後の応答を読む
+c=\${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+r=$(ls -t "$c"/sessions/*.json 2>/dev/null | while IFS= read -r x; do grep -qF -- "\\"tmux\\":\\"\${l%%|*}:" "$x" && { printf %s "$x"; break; }; done)
+if [ -n "$r" ]; then
+i=$(sed -n 's/.*"sessionId":"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$r")
+f=$(ls -t "$c"/projects/*/"$i".jsonl 2>/dev/null | head -n 1)
+[ -n "$i" ] && [ -n "$f" ] && printf '@@M|%s\\n' "$(tail -c ${TRANSCRIPT_BYTES} "$f" | LC_ALL=C grep -a -v '"isSidechain":true' | LC_ALL=C sed -n 's/.*"message":{"model":"\\([^"<]*\\)".*/\\1/p' | tail -n 1)"
+fi
 tmux -u capture-pane -p -t "=\${l%%|*}:" </dev/null 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15
 done
 echo '@@END'
@@ -260,6 +270,8 @@ function parseSessions(out) {
     } else if (line.startsWith('@@T|') && list.length && !list[list.length - 1].tail.length) {
       const s = list[list.length - 1], topic = agentTitle(line.slice(4), s.name);
       if (topic) s.topic = topic;
+    } else if (line.startsWith('@@M|') && list.length && !list[list.length - 1].tail.length) {
+      if (line.length > 4) list[list.length - 1].model = line.slice(4);
     } else if (line.startsWith('@@P|') && list.length && !list[list.length - 1].tail.length) {
       const s = list[list.length - 1], topic = s.topic || promptTitle(line.slice(4));
       if (topic) s.topic = topic;
@@ -322,6 +334,17 @@ function pendingFromTranscript(text) {
   return { kind: 'tool', tool: String(t.name || ''), detail: detail.slice(0, 2000) };
 }
 
+// 会話ログの末尾から、最後に応答したモデルを返す（サブエージェントの応答と、CLI が自分で作った行は除く）
+function transcriptModel(text) {
+  const lines = String(text || '').split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let o; try { o = JSON.parse(lines[i]); } catch { continue; }
+    const m = o?.type === 'assistant' && !o.isSidechain && o.message?.model;
+    if (typeof m === 'string' && m && !m.startsWith('<')) return m;
+  }
+  return '';
+}
+
 // 接続先で、会話ログの末尾を出す（標準入力で sh に渡す）。
 // セッションIDが分かればそのファイル、分からなければ（IssueDeck が起こしたセッション）作業フォルダの最新のもの。
 // Claude Code はフォルダごとの置き場の名前を、パスの英数字以外を "-" に置き換えて作る
@@ -337,7 +360,6 @@ function transcriptScript({ sessionId, dir } = {}) {
   }
   return `${find}\n[ -n "$f" ] && tail -c ${TRANSCRIPT_BYTES} "$f"\nexit 0\n`;
 }
-const TRANSCRIPT_BYTES = 512 * 1024;
 
 /* ---------- 貼り付けた画像・ファイルの保存 ---------- */
 // このアプリが作ったファイルだけを消せるよう、名前は必ず PASTE_PREFIX で始める。
@@ -388,4 +410,4 @@ function remoteReadCommand(path, { tmux, dir } = {}) {
   return `${script}\n`;
 }
 
-module.exports = { limiter, remoteReadCommand, FILE_MAX_BYTES, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+module.exports = { transcriptModel, limiter, remoteReadCommand, FILE_MAX_BYTES, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
-const { buildLaunch, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript, issueTitleScript, limiter, remoteReadCommand, FILE_MAX_BYTES } = require('./spec');
+const { buildLaunch, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript, issueTitleScript, limiter, remoteReadCommand, FILE_MAX_BYTES, transcriptModel } = require('./spec');
 const { fileTarget } = require('./links');
 const { createUpdater } = require('./updater');
 
@@ -244,6 +244,9 @@ ipcMain.handle('transcript:pending', async (_e, pane) => {
   } else return null;
   return pendingFromTranscript(text);
 });
+
+// このPCの Claude Code が使っているモデル（接続先は remote:list で一覧と一緒に読む）
+ipcMain.handle('transcript:model', (_e, pane) => (pane.agent === 'claude' && pane.place !== 'ssh' && UUID_RE.test(pane.sessionId || '') ? transcriptModel(localTranscript(pane.sessionId)) : ''));
 
 /* ---------- IssueDeck の埋め込み ----------
  * 左の画面に IssueDeck を開く。ログインは専用の保存領域（persist:issuedeck）に残る。
