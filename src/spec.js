@@ -194,7 +194,9 @@ function remotePrep(p) {
   return `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin; ${ORIGIN_CHECK_SH}; if [ ! -e ${dir} ]; then echo 'リポジトリを準備しています…'; ${steps.join(' && ')} || { echo 'リポジトリの準備に失敗しました。上のメッセージを確認してください。'; false; }; fi`;
 }
 
+// p.resumed は、別の端末から移してきた会話。初めて開くときも続きから開く
 function buildLaunch(p, { platform = process.platform, resume = false } = {}) {
+  resume ||= !!p.resumed;
   const win = platform === 'win32';
   if (p.place === 'ssh') {
     const file = win ? 'ssh.exe' : 'ssh';
@@ -204,7 +206,7 @@ function buildLaunch(p, { platform = process.platform, resume = false } = {}) {
     if (p.attach || p.seen) {
       remote = `${TMUX} attach-session -t ${sq('=' + p.tmux)}`;
     } else {
-      const cmd = agentCommand(p);
+      const cmd = agentCommand(p, { resume: !!p.resumed });
       remote = `${TMUX} new-session -A -s ${sq(p.tmux)} -c ${remoteDir(p.dir)}`;
       if (cmd) remote += ' ' + sq(remoteRun(p, cmd));
       const prep = remotePrep(p);
@@ -551,4 +553,4 @@ function remoteReadCommand(path, { tmux, dir } = {}) {
   return `${script}\n`;
 }
 
-module.exports = { historyScript, parseHistory, HISTORY_LINES, FIXED_BRANCHES, prArgs, parsePrRow, choosePr, prScript, parsePrs, localEnv, transcriptModel, limiter, remoteReadCommand, FILE_MAX_BYTES, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+module.exports = { sq, worktreeSteps, historyScript, parseHistory, HISTORY_LINES, FIXED_BRANCHES, prArgs, parsePrRow, choosePr, prScript, parsePrs, localEnv, transcriptModel, limiter, remoteReadCommand, FILE_MAX_BYTES, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

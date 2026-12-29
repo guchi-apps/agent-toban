@@ -27,6 +27,7 @@ jobs:
       risk-paths: |
         ^src/main\.js$ :: プロセス起動・SSH・設定保存・通知の変更 (src/main.js)
         ^src/agents\.js$ :: エージェントの起動コマンド・接続先 URL の定義の変更 (src/agents.js)
+        ^src/move\.js$ :: 別の端末への移動（SSH 越しの書き込み・エージェントの停止）の変更 (src/move.js)
         ^src/preload\.js$ :: 画面へ渡す bridge（Node 機能の露出）の変更 (src/preload.js)
         ^src/spec\.js$ :: 起動コマンドの組み立て・入力検査の変更 (src/spec.js)
         ^src/index\.html$ :: CSP・contextIsolation など画面の安全設定の変更 (src/index.html)

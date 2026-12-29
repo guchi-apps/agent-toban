@@ -114,6 +114,17 @@
   </form>
 </dialog>
 
+<dialog id="dlg-move" aria-labelledby="m-title">
+  <form method="dialog">
+    <h1 id="m-title"></h1>
+    <label class="field" id="row-move-place">移し先<select id="m-place"></select></label>
+    <div id="move-info" hidden></div>
+    <p class="hint" id="move-status" role="status"></p>
+    <p class="error" id="move-error" role="alert"></p>
+    <menu><button type="button" class="quiet" id="move-cancel" data-close>キャンセル</button><button class="primary" type="submit" id="move-go">移して続きから開く</button></menu>
+  </form>
+</dialog>
+
 <dialog id="dlg-confirm">
   <form method="dialog"><h1 id="c-title"></h1><p id="c-body"></p>
   <menu><button value="no" class="quiet">キャンセル</button><button value="yes" class="danger" id="c-yes"></button></menu></form>

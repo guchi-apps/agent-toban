@@ -57,6 +57,12 @@ main { order: 1; display: flex; flex-direction: column; min-width: 0; min-height
 .pane header button.end { color: var(--ink); background: rgb(255 255 255 / .08); }
 .pane header button.end:hover { background: rgb(255 255 255 / .16); }
 .pane header input { width: 14em; background: var(--screen); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 2px 7px; color: var(--ink); }
+/* 狭い画面では、ボタンがはみ出さないように詰める（モデル名は右の一覧にも出る） */
+@media (max-width: 860px) {
+  .pane header { gap: 6px; }
+  .pane header .model { display: none; }
+  .pane header button { padding: 4px 5px; }
+}
 .pane[data-s=waiting] { border-color: var(--wait); box-shadow: 0 0 0 1px var(--wait); }
 .pane[data-s=waiting] header { background: var(--wait); color: #2a1d00; }
 .pane[data-s=waiting] header :is(.where, .st, button) { color: #50390a; }
@@ -251,6 +257,15 @@ legend { padding: 0; margin-bottom: 4px; color: var(--dim); }
 .hint.where .warn { color: var(--ink); }
 .error { color: var(--stop); margin: 8px 0 0; }
 .error:empty { display: none; }
+/* 別の端末へ移す */
+#dlg-move h1 { overflow-wrap: anywhere; }
+#move-info { background: var(--panel2); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 14px; }
+#move-info h2 { margin: 0 0 4px; }
+#move-info ul { margin: 0; padding-left: 1.3em; line-height: 1.7; overflow-wrap: anywhere; user-select: text; }
+#move-info ul + h2 { margin-top: 10px; }
+#move-go:disabled { background: var(--raise); color: var(--faint); cursor: default; }
+#move-status:not(:empty) { margin-top: 10px; }
+#move-error { white-space: pre-line; overflow-wrap: anywhere; user-select: text; }
 menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; margin: 18px 0 0; }
 
 /* ===== 設定 ===== */

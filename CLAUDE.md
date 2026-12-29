@@ -28,6 +28,7 @@
 | `src/renderer.js` | 画面 |
 | `src/agents.js` | エージェントの種類の表（名前・起動コマンド・モデル・案内）。新しい AI はここに足す |
 | `src/spec.js` | 起動コマンドの組み立て（引用符・入力の検査）。純粋関数 |
+| `src/move.js` | 動いている Claude Code を別の端末へ移す手順（会話・Git の作業状態）。このPCと接続先の違いは「場所」に閉じ込める |
 | `src/classify.js` | 画面の文字から「確認待ち / 作業中」を推定 |
 | `src/updater.js` | 自動更新 |
 | `installer/installer.nsh` | zip で配っていた旧版の片付け |
