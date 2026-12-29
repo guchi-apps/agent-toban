@@ -4,7 +4,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const { localEnv, parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, endSessionScript, issueTitleScript, limiter, remoteReadCommand, transcriptModel } = require('../src/spec');
 const { fileTarget, findPaths, imageType } = require('../src/links');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
-const { classify, choices, confirmText, agentTitle, modelLabel } = require('../src/classify');
+const { classify, choices, confirmText, agentTitle, modelLabel, sessionRepo } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
 
 // 起動コマンドは sh -c の中で tmux を呼ぶので、偽物はシェル関数ではなく実行ファイルにする
@@ -419,4 +419,20 @@ test('接続先の一覧で、セッションごとのモデルを読む', { ski
   const list = parseSessions(execFileSync('sh', ['-c', `${stub}\n${LIST_SCRIPT}`], { env: { ...process.env, CLAUDE_CONFIG_DIR: home } }).toString());
   fs.rmSync(home, { recursive: true, force: true });
   assert.deepEqual(list.map((s) => [s.name, s.model, s.tail]), [['work', 'claude-opus-5-5', ['screen']], ['other', undefined, ['screen']]]);
+});
+
+test('IssueDeck のセッション名から、まとめ先のリポジトリを決める', () => {
+  const known = ['example/blog', 'example/issue-board', 'example/my.site'];
+  for (const name of ['blog-issue-40', 'blog-remote-k3m9', 'blog-code-review-5', 'blog-plan-review-5', 'blog-review-fix-5',
+    'blog-release-review-54-0eb1b08ebe92', 'blog-release-verify-54-0eb1b08ebe92', 'blog-codex-pr-review-54-0eb1b08ebe92', 'blog-release-fix-54-1a2b3c4d']) {
+    assert.equal(sessionRepo(name, known).repo, 'example/blog', name);
+  }
+  assert.deepEqual(sessionRepo('issue-board-issue-7', known).issue, { repo: 'example/issue-board', number: 7 });
+  assert.equal(sessionRepo('my-site-issue-1', known).repo, 'example/my.site');
+  assert.equal(sessionRepo('blog-release-review-54-0eb1b08ebe92', known).issue, null);
+  // 持ち主が分からない・複数あるときは、名前だけのまとめ先にして Issue は出さない
+  assert.deepEqual(sessionRepo('shop-issue-4', known), { repo: 'shop', issue: null });
+  assert.deepEqual(sessionRepo('blog-issue-4', [...known, 'other/blog']), { repo: 'blog', issue: null });
+  assert.equal(sessionRepo('blog-issue-4', ['example/blog', 'Example/Blog']).issue.number, 4);
+  for (const name of ['scratch', 'toban-claude-1a2b3c', 'blog-issue-x', '', undefined]) assert.equal(sessionRepo(name, known), null, String(name));
 });
