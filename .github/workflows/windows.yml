@@ -26,6 +26,11 @@ jobs:
         run: |
           npx electron-builder --win nsis --x64 --publish never -c.extraMetadata.version=99.0.0 -c.directories.output=dist-next
           echo '{"version":"99.0.0"}' > dist-next/version.json
+      - name: 改名前の版を取ってくる（上書きで入れる確認用）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v0.10.0 --pattern '*.exe' --dir dist-old
       - name: 入れて・使って・更新する
         run: npm run test:windows
       - uses: actions/upload-artifact@v4
@@ -38,7 +43,7 @@ jobs:
         with:
           name: installer
           path: |
-            dist/Agent-Toban-Setup-*.exe
-            dist/Agent-Toban-Setup-*.exe.blockmap
+            dist/Agent-Pit-Setup-*.exe
+            dist/Agent-Pit-Setup-*.exe.blockmap
             dist/latest.yml
           if-no-files-found: error

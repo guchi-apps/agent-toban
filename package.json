@@ -1,6 +1,6 @@
 {
   "name": "agent-toban",
-  "productName": "Agent Toban",
+  "productName": "Agent Pit",
   "version": "0.10.0",
   "private": true,
   "description": "複数の AI エージェントを並べて動かす Windows デスクトップアプリ",
@@ -34,7 +34,7 @@
   },
   "build": {
     "appId": "com.gucchii.agenttoban",
-    "productName": "Agent Toban",
+    "productName": "Agent Pit",
     "asar": false,
     "npmRebuild": false,
     "electronLanguages": [
@@ -60,7 +60,7 @@
       "oneClick": true,
       "perMachine": false,
       "include": "installer/installer.nsh",
-      "artifactName": "Agent-Toban-Setup-${version}.${ext}"
+      "artifactName": "Agent-Pit-Setup-${version}.${ext}"
     },
     "publish": [
       {
