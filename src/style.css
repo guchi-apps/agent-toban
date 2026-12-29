@@ -156,6 +156,11 @@ h2 { font-size: 12px; font-weight: 700; color: var(--dim); margin: 0 0 3px 6px; 
 .list .dev.tone1 { color: #a9c9b4; border-color: #3b5547; background: #19251f; }
 .list .dev.tone2 { color: #c2b5d9; border-color: #4e4468; background: #221d2e; }
 .list .dev.tone3 { color: #d4b4c2; border-color: #5e4350; background: #2a1d24; }
+/* 起動元の印。このアプリで始めたもの以外に付ける */
+.origin { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
+.origin.deck { color: #c9ced8; }
+.origin.other { color: var(--closed); }
+.pane[data-s=waiting] header .origin { color: #50390a; }
 .list .model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list button[aria-current=true] .dev { border-color: #6b7486; color: var(--ink); }
 .list .st { flex: none; }
