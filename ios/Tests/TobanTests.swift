@@ -48,4 +48,39 @@ final class TobanTests: XCTestCase {
         guard let line = try? AppKey.publicLine() else { throw XCTSkip("Keychain が使えません") }
         XCTAssertTrue(line.hasPrefix("ssh-ed25519 "))
     }
+
+    /// 本物の sshd につなぐ。CI が 127.0.0.1 に立てたときだけ動く（認証なしは断られ、アプリの鍵で入る）
+    func testRealSSH() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let user = environment["SSH_USER"], let keys = environment["SSH_KEYS"],
+              let port = environment["SSH_PORT"].flatMap(Int.init) else { throw XCTSkip("試験用の sshd がありません") }
+        try (try AppKey.publicLine() + "\n").write(toFile: keys, atomically: true, encoding: .utf8)
+        let host = SSHHost(name: "test", target: "\(user)@127.0.0.1", port: port)
+        HostKeys.forget(host)
+        defer { HostKeys.forget(host) }
+
+        let runner = SSHRunner()
+        let first = try await runner.run("echo こんにちは\n", on: host)
+        XCTAssertEqual(first.stdout, "こんにちは\n")
+        XCTAssertNotNil(HostKeys.known(host))
+        // 同じ接続を使い回し、大きな出力も欠けずに受け取る
+        let large = try await runner.run("head -c 1000000 /dev/zero | tr '\\0' a\n", on: host)
+        XCTAssertEqual(large.stdout.count, 1_000_000)
+        do {
+            _ = try await runner.run("echo だめでした >&2; exit 3\n", on: host)
+            XCTFail("失敗が伝わらない")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "だめでした")
+        }
+        await runner.disconnect()
+
+        // 覚えた確認鍵と違えば、つながない
+        HostKeys.remember("ssh-ed25519 AAAA", for: host)
+        do {
+            _ = try await SSHRunner().run("true\n", on: host)
+            XCTFail("確認鍵が違うのにつないだ")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, SSHFailure.hostKeyChanged.localizedDescription)
+        }
+    }
 }

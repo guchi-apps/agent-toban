@@ -42,8 +42,28 @@ jobs:
           udid=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("SimRuntime.iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
           test -n "$udid" && test "$udid" != null
           echo "UDID=$udid" >> "$GITHUB_ENV"
+      - name: 試験用の sshd を立てる
+        run: |
+          d=/tmp/toban-sshd
+          mkdir -p "$d"
+          ssh-keygen -q -t ed25519 -N "" -f "$d/host"
+          printf '%s\n' "Port 2222" "ListenAddress 127.0.0.1" "HostKey $d/host" "AuthorizedKeysFile $d/keys" \
+            "PidFile $d/pid" "StrictModes no" "UsePAM no" "PasswordAuthentication no" "KbdInteractiveAuthentication no" > "$d/config"
+          /usr/sbin/sshd -f "$d/config" -E "$d/log"
       - name: ビルドとテスト
-        run: xcodebuild test -project ios/AgentToban.xcodeproj -scheme AgentToban -destination "id=$UDID" -derivedDataPath ios/build -quiet
+        env:
+          TEST_RUNNER_SSH_PORT: "2222"
+          TEST_RUNNER_SSH_KEYS: /tmp/toban-sshd/keys
+        run: |
+          set -o pipefail
+          export TEST_RUNNER_SSH_USER="$USER"
+          xcodebuild test -project ios/AgentToban.xcodeproj -scheme AgentToban -destination "id=$UDID" -derivedDataPath ios/build 2>&1 \
+            | tee test.log | grep -E "Test Case|Executed|error:|TEST "
+          # SSH の試験が飛ばされていたら失敗にする
+          grep -q "testRealSSH.*passed" test.log
+      - name: 失敗したときの sshd の記録
+        if: failure()
+        run: cat /tmp/toban-sshd/log || true
       - name: 見本データの画面を撮る
         run: |
           mkdir -p shots
