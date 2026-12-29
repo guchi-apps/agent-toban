@@ -11,7 +11,10 @@ const { fileTarget } = require('./links');
 const { createUpdater } = require('./updater');
 const { appKey } = require('./reader');
 
+// 旧名（Agent Toban）のころから使っているPCは、設定とログインの保存先をそのまま使う
+const oldData = path.join(app.getPath('appData'), 'Agent Toban');
 if (process.env.AGENT_TOBAN_DATA) app.setPath('userData', process.env.AGENT_TOBAN_DATA);
+else if (fs.existsSync(oldData)) app.setPath('userData', oldData);
 if (!app.requestSingleInstanceLock()) app.quit();
 app.setAppUserModelId(app.isPackaged ? 'com.gucchii.agenttoban' : process.execPath); // インストーラが作るショートカットのIDと揃える（通知に必要）
 Menu.setApplicationMenu(null);
@@ -50,7 +53,7 @@ function sshPath() {
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 920, minWidth: 720, minHeight: 480, show: false,
-    backgroundColor: '#1b282e', title: 'Agent Toban',
+    backgroundColor: '#1b282e', title: 'Agent Pit',
     icon: path.join(__dirname, '..', 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
   });
@@ -66,7 +69,7 @@ function createWindow() {
     const n = [...ptys.values()].filter((p) => p.local).length;
     if (!n || updating || process.env.AGENT_TOBAN_NO_CONFIRM) return;
     const r = dialog.showMessageBoxSync(win, {
-      type: 'question', buttons: ['終了する', 'キャンセル'], defaultId: 1, cancelId: 1, title: 'Agent Toban',
+      type: 'question', buttons: ['終了する', 'キャンセル'], defaultId: 1, cancelId: 1, title: 'Agent Pit',
       message: `このPCで動いているエージェントが ${n} 件あります。終了しますか？`,
       detail: 'このPCのエージェントは作業中でも止まります。SSH接続先のエージェントは動き続けます。',
     });
@@ -297,7 +300,7 @@ ipcMain.handle('transcript:model', (_e, pane) => (AGENTS[pane.agent]?.log && pan
 
 /* ---------- IssueDeck の埋め込み ----------
  * 左の画面に IssueDeck を開く。ログインは専用の保存領域（persist:issuedeck）に残る。
- * Toban の画面（renderer）とは別の WebContents で、Toban 側の bridge やファイルには触れない。
+ * アプリの画面（renderer）とは別の WebContents で、アプリ側の bridge やファイルには触れない。
  * 新しいウィンドウを開くリンクは既定のブラウザへ回す */
 let deck = null;
 const httpUrl = (u) => { try { const x = new URL(String(u)); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
@@ -309,14 +312,14 @@ function deckView() {
   const allowed = (permission) => permission === 'clipboard-sanitized-write';
   wc.session.setPermissionRequestHandler((_wc, permission, callback) => callback(allowed(permission)));
   wc.session.setPermissionCheckHandler((_wc, permission) => allowed(permission));
-  // 埋め込みのブラウザとして扱われてログインを断られないよう、Electron と Toban の名前は外す
-  wc.setUserAgent(wc.getUserAgent().replace(/\s(Electron|Agent Toban|agent-toban)\/\S+/gi, ''));
+  // 埋め込みのブラウザとして扱われてログインを断られないよう、Electron とアプリの名前は外す
+  wc.setUserAgent(wc.getUserAgent().replace(/\s(Electron|Agent ?Pit|agent-toban)\/\S+/gi, ''));
   wc.setWindowOpenHandler(({ url }) => { if (httpUrl(url)) shell.openExternal(url); return { action: 'deny' }; });
   wc.on('will-navigate', (e, url) => { if (!httpUrl(url)) e.preventDefault(); });
   wc.on('did-navigate', () => send('deck:url', wc.getURL()));
   wc.on('did-navigate-in-page', () => send('deck:url', wc.getURL()));
   wc.on('did-fail-load', (_e, code, desc, url, main) => { if (main && code !== -3) send('deck:error', `${desc}（${url}）`); });
-  // 枠の中で押したキーは Toban の画面に届かないので、アプリ全体のショートカットだけ渡す
+  // 枠の中で押したキーはアプリの画面に届かないので、アプリ全体のショートカットだけ渡す
   wc.on('before-input-event', (e, i) => {
     const act = i.type === 'keyDown' && !i.isComposing && appKey({ code: i.code, ctrl: i.control, shift: i.shift, alt: i.alt });
     if (act) { e.preventDefault(); send('app:key', act, i.isAutoRepeat); }

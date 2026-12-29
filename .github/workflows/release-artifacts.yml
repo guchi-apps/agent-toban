@@ -38,5 +38,5 @@ jobs:
             exit 1
           fi
           # すべて上げ終わるまで下書きにする（途中の状態をアプリに見せない）
-          gh release create "$TAG" out/* --draft --target "$GITHUB_SHA" --title "Agent Toban ${TAG#v}" --generate-notes
+          gh release create "$TAG" out/* --draft --target "$GITHUB_SHA" --title "Agent Pit ${TAG#v}" --generate-notes
           gh release edit "$TAG" --draft=false --latest

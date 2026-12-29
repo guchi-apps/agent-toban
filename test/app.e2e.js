@@ -290,6 +290,20 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('数字キーで一覧の2番目に切り替わる', async () => (await page.locator('.pane.focus').getAttribute('data-id')) === second);
     await (await row(page, 1)).click();
 
+    // ★: 付けると「あとで見る」へ移り、もう一度押すと戻る
+    const star = async (i) => (await row(page, i)).locator('xpath=following-sibling::button');
+    const pinned = () => page.locator('.pinned button[data-pane]').evaluateAll((l) => l.map((b) => b.dataset.pane));
+    const paneId = (i) => page.locator('.pane').nth(i).getAttribute('data-id');
+    await (await row(page, 3)).hover(); await (await star(3)).click();
+    await until('★を付けると上に固定される', async () => (await pinned()).join() === (await paneId(3)));
+    assert.equal(await page.locator('.pane.focus').getAttribute('data-id'), await paneId(1)); console.log('ok ★を押しても画面は切り替わらない');
+    await page.keyboard.press('Control+1');
+    await until('数字キーは★を先に数える', async () => (await page.locator('.pane.focus').getAttribute('data-id')) === (await paneId(3)));
+    await (await star(3)).click();
+    await until('もう一度押すと戻る', async () => (await page.locator('.pinned').count()) === 0);
+    await (await row(page, 0)).hover(); await (await star(0)).click(); // 開き直しても残ることを、あとで確かめる
+    await (await row(page, 1)).click();
+
     await page.locator('.pane').nth(1).locator('button', { hasText: '閉じる' }).click();
     await until('接続先のペインを閉じる', async () => (await page.locator('.pane').count()) === 3);
     assert.match(tm('ls'), /sample-issue-245/); console.log('ok 閉じてもtmuxは残る');
@@ -329,6 +343,8 @@ const copyImage = (page) => page.evaluate(async () => {
     const saved = JSON.parse(fs.readFileSync(path.join(data, 'settings.json')));
     assert.equal(saved.fontSize, 14); console.log('ok 旧名の設定を引き継ぐ');
     const sid = saved.panes[0].sessionId;
+    assert.deepEqual(saved.stars, [saved.panes[0].id]);
+    await until('開き直しても★が残る', async () => (await page.locator('.pinned button[data-pane]').getAttribute('data-pane')) === saved.panes[0].id);
     await (await row(page, 0)).click(); // 起動直後に前面へ出るのは一覧の先頭
     await until('同じ会話を再開', async () => (await text(page, 0)).replace(/\s/g, '').includes(`--resume${sid}`));
     await (await row(page, 1)).click(); // 裏のペインは隠れていて文字を読めない
@@ -337,6 +353,7 @@ const copyImage = (page) => page.evaluate(async () => {
     await page.locator('.pane').nth(0).locator('button', { hasText: '終了する' }).click();
     await page.click('#c-yes');
     await until('確認してから終了する', async () => (await page.locator('.pane').count()) === 2);
+    await until('終了すると★も外れる', async () => (await page.locator('.pinned').count()) === 0);
 
     // 新しく作る: 置き場の下にフォルダができて、そこで動く
     await add(page, { mode: 'new', name: 'tool-a', model: 'claude-opus-5-6', effort: 'high' });
