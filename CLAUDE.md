@@ -26,6 +26,7 @@
 | `src/main.js` | プロセスの起動、SSH、設定の保存、通知 |
 | `src/preload.js` | 画面に渡す `bridge`。増やしたら `preview/mock-bridge.js` にも足す |
 | `src/renderer.js` | 画面 |
+| `src/agents.js` | エージェントの種類の表（名前・起動コマンド・モデル・案内）。新しい AI はここに足す |
 | `src/spec.js` | 起動コマンドの組み立て（引用符・入力の検査）。純粋関数 |
 | `src/classify.js` | 画面の文字から「確認待ち / 作業中」を推定 |
 | `src/updater.js` | 自動更新 |

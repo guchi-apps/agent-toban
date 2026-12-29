@@ -58,19 +58,14 @@
     <div class="dlg-body">
     <fieldset class="choices" id="f-agent">
       <legend>種類</legend>
-      <div class="seg-row">
-      <label><input type="radio" name="agent" value="claude" checked><span>Claude Code</span></label>
-      <label><input type="radio" name="agent" value="codex"><span>Codex</span></label>
-      <label><input type="radio" name="agent" value="gemini"><span>Gemini</span></label>
-      <label><input type="radio" name="agent" value="shell"><span>ターミナル</span></label>
-      <label><input type="radio" name="agent" value="custom"><span>その他</span></label>
-      </div>
+      <div class="seg-row"></div>
     </fieldset>
     <label class="field" id="row-command" hidden>実行するコマンド<input id="f-command" placeholder="aider --model sonnet" spellcheck="false"></label>
     <div class="cols" id="row-opts">
       <label class="field">モデル<select id="f-model"></select></label>
       <label class="field" id="row-effort">エフォート<select id="f-effort"></select></label>
     </div>
+    <p class="hint where" id="f-note" hidden></p>
     <label class="field">動かす場所<select id="f-place"></select></label>
     <fieldset class="choices" id="f-mode">
       <legend>何をする</legend>
@@ -176,6 +171,7 @@
 <script src="../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
 <script src="classify.js"></script>
 <script src="links.js"></script>
+<script src="agents.js"></script>
 <script src="renderer.js"></script>
 </body>
 </html>
