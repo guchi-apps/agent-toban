@@ -44,6 +44,7 @@
     "files": [
       "src/**",
       "assets/icon.*",
+      "assets/fonts/*",
       "!**/*.{pdb,map}",
       "!node_modules/node-pty/{src,deps,third_party,scripts,build,typings}/**",
       "!node_modules/node-pty/prebuilds/{darwin,win32-arm64}*/**",
