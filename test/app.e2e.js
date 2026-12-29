@@ -27,6 +27,7 @@ fs.writeFileSync(path.join(tmp, '.bash_profile'), `export PATH="${bin}:$PATH"\n`
 // 偽の gh: このPCと接続先のリポジトリ一覧と、Issue の見出し
 fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh
 case "$2" in repos/*/issues/*) echo '見本の見出し'; exit 0;; esac
+case "$*" in *'head=someone:issue-248 '*) printf '9\\topen\\tfalse\\t0000000000000000000000000000000000000000\\n'; exit 0;; */pulls*) exit 0;; esac
 printf 'someone/other-repo\\tfalse\\t2026-01-02T00:00:00Z\\nsomeone/my-repo\\ttrue\\t2026-01-01T00:00:00Z\\n'
 `, { mode: 0o755 });
 // 専用の sshd と、それを使うための ssh ラッパー
@@ -375,6 +376,24 @@ const copyImage = (page) => page.evaluate(async () => {
     fs.appendFileSync(log, JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'ok' }] } }) + '\n');
     await until('IssueDeck で答えると確認待ちが解ける', async () => (await status(page, 6)) !== 'waiting' && (await ip.locator('.card').count()) === 0, 20000);
 
+    // PRを出し終えたセッションは「レビュー中」、PRの無いものは「指示待ち」。返事が要るものだけが「あなたの番」に並ぶ
+    const prDir = path.join(tmp, 'pr-wt');
+    git('init', '-q', '-b', 'issue-248', prDir); git('-C', prDir, 'remote', 'add', 'origin', 'https://github.com/someone/sample.git');
+    const askDir = path.join(tmp, 'ask-wt');
+    git('init', '-q', '-b', 'issue-249', askDir); git('-C', askDir, 'remote', 'add', 'origin', 'https://github.com/someone/sample.git');
+    tm('new-session', '-d', '-s', 'sample-issue-248', '-c', prDir, 'echo done; sleep 600');
+    tm('new-session', '-d', '-s', 'sample-issue-249', '-c', askDir, 'echo done; sleep 600');
+    await refreshHosts(page);
+    const rest = (n) => page.locator(`#session-list button[data-tmux="sample-issue-${n}"]`);
+    await until('PRが開いていればレビュー中', async () => (await rest(248).getAttribute('data-s')) === 'review');
+    await until('PRが無ければ指示待ち', async () => (await rest(249).getAttribute('data-s')) === 'ask');
+    const todo = async () => (await page.locator('.todo .num').allInnerTexts()).join(' ');
+    assert.match(await todo(), /#249/); assert.doesNotMatch(await todo(), /#248/); console.log('ok 「あなたの番」には指示待ちだけ');
+    await page.screenshot({ path: path.join(shots, '7b-todo.png') });
+    for (const n of [248, 249]) tm('kill-session', '-t', `=sample-issue-${n}`);
+    await refreshHosts(page);
+    await until('終わると「あなたの番」から消える', async () => !/#249/.test(await todo()));
+
     // 端末のリンク: 接続先の tmux 越しでも行き先が届き、押すと画像を表示して保存できる
     const art = path.join(tmp, 'art'); fs.mkdirSync(art);
     fs.copyFileSync(path.join(__dirname, '..', 'assets', 'icon.png'), path.join(art, 'a.png'));
@@ -444,7 +463,7 @@ const copyImage = (page) => page.evaluate(async () => {
   } catch (e) { await page.screenshot({ path: path.join(shots, 'fail.png') }).catch(() => {}); console.error(e); process.exitCode = 1; }
   finally {
     await app.close().catch(() => {}); sshd.kill(); deckServer.close();
-    for (const s of tm('ls', '-F', '#{session_name}').trim().split('\n')) if (/^(sample-issue-24[567]|toban-custom-)/.test(s)) tm('kill-session', '-t', `=${s}`);
+    for (const s of tm('ls', '-F', '#{session_name}').trim().split('\n')) if (/^(sample-issue-24[5-9]|toban-custom-)/.test(s)) tm('kill-session', '-t', `=${s}`);
     fs.rmSync(issueLog, { recursive: true, force: true });
     for (const f of pastedFiles()) if (!pastedBefore.has(f)) fs.rmSync(path.join(pasted, f), { force: true });
     for (const d of [`${rhome}/agent-work/${remoteName}`, ...['', '-origin.git', '-worktrees'].map((x) => `${rhome}/apps/${remoteName}${x}`)]) fs.rmSync(d, { recursive: true, force: true });
