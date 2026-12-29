@@ -1022,6 +1022,7 @@ window.addEventListener('paste', (e) => {
   const v = viewAt(e.target), cast = $('#cast').contains(e.target);
   if (!v && !cast) return;
   e.preventDefault(); e.stopPropagation();
+  if (v?.reading) return; // 履歴を読んでいる間は、画像・ファイルもエージェントへ送らない
   if (v) pasteFiles(v, files); else addCastFiles(files);
 }, true);
 const tooBig = (f) => f.size > 20 * 1024 * 1024;
