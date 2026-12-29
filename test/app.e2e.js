@@ -562,9 +562,14 @@ const copyImage = (page) => page.evaluate(async () => {
     const todo = async () => (await page.locator('.todo .num').allInnerTexts()).join(' ');
     assert.match(await todo(), /#249/); assert.doesNotMatch(await todo(), /#248/); console.log('ok 「あなたの番」には指示待ちだけ');
     await page.screenshot({ path: path.join(shots, '7b-todo.png') });
+    // アプリの外で終わったセッションの★は残さない（同じ名前の次のセッションに付かないように）
+    await rest(249).hover(); await rest(249).locator('xpath=following-sibling::button').click();
+    const savedStars = () => JSON.parse(fs.readFileSync(path.join(data, 'settings.json'))).stars;
+    await until('開いていないセッションに★を付ける', async () => savedStars().some((k) => k.endsWith('|sample-issue-249')));
     for (const n of [248, 249]) tm('kill-session', '-t', `=sample-issue-${n}`);
     await refreshHosts(page);
     await until('終わると「あなたの番」から消える', async () => !/#249/.test(await todo()));
+    await until('終わったセッションの★は外れる', async () => !savedStars().some((k) => k.endsWith('|sample-issue-249')));
 
     // 端末のリンク: 接続先の tmux 越しでも行き先が届き、押すと画像を表示して保存できる
     const art = path.join(tmp, 'art'); fs.mkdirSync(art);

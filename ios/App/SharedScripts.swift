@@ -42,6 +42,39 @@ struct Screen: Codable, Equatable {
     var detail: String
 }
 
+struct ModelChoice: Codable, Hashable {
+    var value: String
+    var label: String
+}
+
+/// 新しく始められるエージェント（mobile.js の agentList と同じ形）
+struct AgentKind: Codable, Hashable, Identifiable {
+    var id: String
+    var name: String
+    var note: String
+    var models: [ModelChoice]
+    var older: [ModelChoice]
+    var efforts: [String]
+}
+
+/// 追加画面の入力（mobile.js の startPlan の引数）
+struct StartForm: Codable, Equatable {
+    var id = UUID().uuidString.lowercased()
+    var sessionId = UUID().uuidString.lowercased()
+    var agent = "claude"
+    var mode = "new"
+    var name = ""
+    var repo = ""
+    var dir = ""
+    var model = ""
+    var effort = ""
+}
+
+struct StartPlan: Codable {
+    var script: String
+    var session: Session
+}
+
 struct ScriptError: LocalizedError {
     var message: String
     var errorDescription: String? { message }
@@ -104,4 +137,8 @@ final class SharedScripts {
     }
     func textScript(_ name: String, text: String) throws -> String { try string("textScript", [name, text]) }
     func keyScript(_ name: String, key: String) throws -> String { try string("keyScript", [name, key]) }
+    func agentList() throws -> [AgentKind] { try decode([AgentKind].self, "agentList", []) }
+    func startPlan(_ form: StartForm) throws -> StartPlan { try decode(StartPlan.self, "startPlan", [try object(form)]) }
+    func repoScript() throws -> String { try string("repoScript", []) }
+    func parseRepoList(_ output: String) throws -> [String] { try decode([String].self, "parseRepoList", [output]) }
 }

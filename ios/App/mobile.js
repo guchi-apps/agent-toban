@@ -3,6 +3,7 @@
 // iOS では JavaScriptCore で、テストでは node で読み込む。状態の判定と一覧の読み取りは Windows 版（src/）のものを使う
 (function (root) {
   const spec = require('../../src/spec');
+  const { AGENTS } = require('../../src/agents');
   const { classify, choices, confirmText, turnState, sessionRepo, modelLabel } = require('../../src/classify');
 
   const STATUS = { waiting: '確認待ち', busy: '作業中', ask: '指示待ち', idle: '待機中', failed: '失敗' };
@@ -135,7 +136,55 @@ tmux -u send-keys -t ${t} -l ${sq(m[1])} || exit 1
 ${m[2] ? `tmux -u send-keys -t ${t} Enter\n` : ''}`;
   }
 
-  const api = { listScript, parseList, screenScript, parseScreen, textScript, keyScript, sshError: spec.sshError };
+  /* ---------- 新しく始める ---------- */
+  // 選べる種類。src/agents.js のうち、起動コマンドが決まっているもの
+  const agentList = () => Object.entries(AGENTS).filter(([, a]) => a.run).map(([id, a]) => {
+    const list = (models = []) => models.map(([value, label]) => ({ value, label }));
+    return { id, name: a.name, note: a.note || '', models: list(a.models), older: list(a.older), efforts: a.efforts };
+  });
+
+  const BAD_NAME = /[\\/:*?"<>|\x00-\x1f]|^[.-]|[. ]$/;
+  // 追加画面の入力（mode は new / repo / dir）から、起動の手順と、開いた直後に出すセッションを作る。
+  // 作業フォルダと tmux の名前は Windows 版（src/renderer.js）と同じ形。id が同じなら同じ名前になる
+  function startPlan({ id, sessionId, agent, mode, name = '', repo = '', dir = '', model = '', effort = '' }) {
+    const a = Object.hasOwn(AGENTS, agent) && AGENTS[agent];
+    if (!a || !a.run) throw new Error('エージェントを選んでください。');
+    if (!spec.UUID_RE.test(id)) throw new Error('IDが正しくありません。');
+    const p = { agent, sessionId, model, effort, tmux: `toban-${agent}-${id.slice(0, 6)}` };
+    let label = '', group = '';
+    if (mode === 'new') {
+      label = name.trim() || p.tmux;
+      if (BAD_NAME.test(label) || label.length > 60) throw new Error('名前に使えない文字があります（\\ / : * ? " < > | と、先頭の . - は使えません）。');
+      Object.assign(p, { dir: `~/agent-work/${label}`, prep: 'mkdir' });
+    } else if (mode === 'repo') {
+      const r = spec.repoOf(repo);
+      if (!r) throw new Error('リポジトリを「owner/repo」か GitHub の URL で入力してください。');
+      group = label = r.split('/')[1];
+      Object.assign(p, { repo: r, dir: `~/apps/${label}-worktrees/toban-${id.slice(0, 8)}`, prep: 'worktree' });
+    } else {
+      p.dir = dir.trim() || '~';
+      if (!/^(~(\/|$)|\/)/.test(p.dir) || /[\x00-\x1f]/.test(p.dir)) throw new Error('フォルダは / か ~/ で始まる形で入力してください。');
+      label = p.dir.split('/').filter((x) => x && x !== '~').pop() || '';
+    }
+    if (a.api && /^~\/*$/.test(p.dir)) throw new Error(`${a.name} はホームフォルダでは動かせません。別のフォルダを選んでください。`);
+    return {
+      script: spec.remoteStartScript(p),
+      session: {
+        name: p.tmux, path: p.dir, activity: 0, issue: null, waits: false, agent: true,
+        title: label ? `${label} · ${a.name}` : a.name, group: group || 'その他', model: modelLabel(model),
+        status: 'idle', statusText: STATUS.idle, todo: false,
+      },
+    };
+  }
+
+  const repoScript = () => spec.REPO_LIST_SCRIPT;
+  function parseRepoList(out) {
+    if (out.includes('@@NOGH')) throw new Error('接続先に GitHub CLI（gh）を入れてログインすると、ここから選べます。');
+    if (!out.includes('@@END')) throw new Error('一覧の取得が途中で切れました。');
+    return spec.parseRepos(out).map((r) => r.name);
+  }
+
+  const api = { listScript, parseList, screenScript, parseScreen, textScript, keyScript, sshError: spec.sshError, agentList, startPlan, repoScript, parseRepoList };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.toban = api;
 })(typeof window !== 'undefined' ? window : globalThis);

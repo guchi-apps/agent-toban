@@ -221,6 +221,26 @@ function buildLaunch(p, { platform = process.platform, resume = false } = {}) {
   return cmd ? { file: 'bash', args: ['-lc', cmd] } : { file: 'bash', args: ['-l'] };
 }
 
+// 画面を開かずに、接続先の tmux にエージェントを起こす（iPhone 版。標準入力で sh に渡す）。
+// 準備（取得）は時間がかかるので tmux の中で行う。SSH が切れても続き、同じ名前でやり直しても二重に起動しない。
+// -c はまだ無いフォルダでも渡す。一覧のまとめ先や会話ログは、セッションのフォルダ（session_path）から調べるため。
+// tmux には sh -c を引数に分けて渡し、手順をログインシェルに解釈させない
+function remoteStartScript(p) {
+  if (!TMUX_RE.test(p.tmux || '')) throw new Error(`tmux のセッション名に使えない文字があります: ${p.tmux}`);
+  const cmd = agentCommand(p), dir = remoteDir(p.dir), prep = remotePrep(p);
+  const fail = (message) => `{ echo; ${message}printf %s ${sq('Enter キーを押すと閉じます。')}; read -r x; exit 1; }`;
+  const steps = [
+    prep && `{ ${prep}; } || ${fail('')}`,
+    `cd ${dir} || ${fail(`echo ${sq('作業フォルダを開けません。')}; `)}`,
+    remoteRun(p, cmd),
+  ].filter(Boolean).join('\n');
+  return `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin
+command -v tmux >/dev/null 2>&1 || { echo '接続先に tmux が見つかりません。' >&2; exit 1; }
+tmux -u has-session -t ${sq('=' + p.tmux)} 2>/dev/null && exit 0
+tmux -u new-session -d -s ${sq(p.tmux)} -c ${dir} sh -c ${sq(steps)} </dev/null
+`;
+}
+
 // 自分が使える GitHub リポジトリの一覧を、GitHub CLI のログインで取る（このPCは引数で、接続先は sh で同じことをする）
 const REPO_ENDPOINT = 'user/repos?per_page=100&sort=pushed';
 const REPO_JQ = '.[] | select(.archived | not) | [.full_name, .private, .pushed_at] | @tsv';
@@ -551,4 +571,4 @@ function remoteReadCommand(path, { tmux, dir } = {}) {
   return `${script}\n`;
 }
 
-module.exports = { historyScript, parseHistory, HISTORY_LINES, FIXED_BRANCHES, prArgs, parsePrRow, choosePr, prScript, parsePrs, localEnv, transcriptModel, limiter, remoteReadCommand, FILE_MAX_BYTES, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+module.exports = { historyScript, parseHistory, HISTORY_LINES, FIXED_BRANCHES, prArgs, parsePrRow, choosePr, prScript, parsePrs, localEnv, transcriptModel, limiter, remoteReadCommand, FILE_MAX_BYTES, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT, remoteStartScript };

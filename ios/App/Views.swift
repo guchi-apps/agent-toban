@@ -17,9 +17,14 @@ private func statusColor(_ status: String) -> Color {
 /* 一覧 */
 
 struct SessionList: View {
+    @Binding var path: [Row]
+    /// 追加画面を開いた状態で始める（画面の確認用）
+    var startAdding = false
+
     @EnvironmentObject private var store: Store
     @Environment(\.scenePhase) private var phase
     @State private var settings = false
+    @State private var adding = false
 
     var body: some View {
         List {
@@ -55,6 +60,9 @@ struct SessionList: View {
         .background(screenBackground)
         .navigationTitle("Agent Pit")
         .toolbar {
+            Button { adding = true } label: { Image(systemName: "plus") }
+                .accessibilityLabel("エージェントを追加")
+                .disabled(store.hosts.isEmpty)
             Button { settings = true } label: { Image(systemName: "gearshape") }
                 .accessibilityLabel("設定")
         }
@@ -67,6 +75,15 @@ struct SessionList: View {
             }
         }
         .sheet(isPresented: $settings) { SettingsView() }
+        .sheet(isPresented: $adding) {
+            NewSessionView { row in
+                adding = false
+                path = [row]
+            }
+        }
+        .onAppear {
+            if startAdding && path.isEmpty { adding = true }
+        }
     }
 
     private func link(_ row: Row) -> some View {

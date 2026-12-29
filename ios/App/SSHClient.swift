@@ -31,7 +31,7 @@ enum SSHFailure: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .auth: return "認証できませんでした。接続先の Tailscale SSH の設定か、このアプリの公開鍵の登録を確認してください。"
-        case .hostKeyChanged: return "接続先の確認鍵が前回と違うため、接続を止めました。接続先を作り直した覚えがあれば、接続先を削除して追加し直してください。"
+        case .hostKeyChanged: return "接続先の確認鍵が前回と違うため、接続を止めました。接続先を作り直した覚えがあれば、同じホストの接続先をすべて削除して追加し直してください。"
         case .timeout: return "応答がありません。Tailscale がつながっているかを確認してください。"
         case .closed: return "接続が切れました。"
         case .tooLarge: return "接続先の応答が大きすぎます。"
