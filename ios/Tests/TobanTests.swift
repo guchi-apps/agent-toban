@@ -59,19 +59,30 @@ final class TobanTests: XCTestCase {
         HostKeys.forget(host)
         defer { HostKeys.forget(host) }
 
+        // 段階ごとの時間を記録に残す（遅くなったら気づけるように）
+        var last = Date()
+        func lap(_ step: String) {
+            print("SSH_TIME \(step) \(String(format: "%.2f", Date().timeIntervalSince(last)))s")
+            last = Date()
+        }
         let runner = SSHRunner()
         let first = try await runner.run("echo こんにちは\n", on: host)
         XCTAssertEqual(first.stdout, "こんにちは\n")
         XCTAssertNotNil(HostKeys.known(host))
+        lap("接続して1回目")
+        _ = try await runner.run("true\n", on: host)
+        lap("同じ接続で2回目")
         // 同じ接続を使い回し、大きな出力も欠けずに受け取る
         let large = try await runner.run("head -c 1000000 /dev/zero | tr '\\0' a\n", on: host)
         XCTAssertEqual(large.stdout.count, 1_000_000)
+        lap("1MB")
         do {
             _ = try await runner.run("echo だめでした >&2; exit 3\n", on: host)
             XCTFail("失敗が伝わらない")
         } catch {
             XCTAssertEqual(error.localizedDescription, "だめでした")
         }
+        lap("失敗の手順")
         await runner.disconnect()
 
         // 覚えた確認鍵と違えば、つながない
@@ -82,5 +93,6 @@ final class TobanTests: XCTestCase {
         } catch {
             XCTAssertEqual(error.localizedDescription, SSHFailure.hostKeyChanged.localizedDescription)
         }
+        lap("確認鍵の違い")
     }
 }

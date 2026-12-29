@@ -58,7 +58,7 @@ jobs:
           set -o pipefail
           export TEST_RUNNER_SSH_USER="$USER"
           xcodebuild test -project ios/AgentToban.xcodeproj -scheme AgentToban -destination "id=$UDID" -derivedDataPath ios/build 2>&1 \
-            | tee test.log | grep -E "Test Case|Executed|error:|TEST "
+            | tee test.log | grep -E "Test Case|Executed|SSH_TIME|error:|TEST "
           # SSH の試験が飛ばされていたら失敗にする
           grep -q "testRealSSH.*passed" test.log
       - name: 失敗したときの sshd の記録
