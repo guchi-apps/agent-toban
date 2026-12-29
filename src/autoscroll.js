@@ -22,30 +22,34 @@
   let on = null; // { el, ax, ay, y, moved, rest, at, frame }
   let eating = false; // 開始・終了に使ったクリックは、ほかの操作にしない
 
-  // 端末は中身を問わず対象。それ以外は、縦にはみ出している一番内側の部分
+  const tracking = (term) => !['none', 'x10'].includes(term.modes.mouseTrackingMode);
+  // 端末を流せるのは、端末自身に履歴がある画面か、ホイールを受け付けるプログラムの画面だけ。
+  // どちらでもない画面（tmux の mouse が off の接続先など）でホイールを送ると矢印キーになり、入力欄や選択肢が動いてしまう
+  const canScroll = (term) => !!term && (tracking(term) || term.buffer.active.type === 'normal');
+
+  // 端末、それ以外は縦にはみ出している一番内側の部分
   function targetOf(node) {
     const term = node.closest?.('.term');
-    if (term) return term;
+    if (term) return canScroll(term.terminal) ? term : null;
     for (let el = node; el instanceof Element && el !== document.body; el = el.parentElement) {
       if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return el;
     }
     return null;
   }
 
-  // 端末はホイールと同じ扱いで流す。マウスや矢印キーを受け取るプログラムには、ホイールの操作として渡す
+  // マウスを受け付けるプログラムにはホイールの操作として渡し、それ以外は端末の履歴を流す
   function scrollTerm(px) {
     const { el, ax, ay } = on, term = el.terminal;
     const screen = el.querySelector('.xterm-screen');
-    if (!term || !screen) return;
+    if (!screen || !canScroll(term)) return; // 流している間に画面が切り替わることがある
     const line = screen.clientHeight / term.rows || 16;
-    const tracking = !['none', 'x10'].includes(term.modes.mouseTrackingMode);
-    const own = !tracking && term.buffer.active.type === 'normal'; // 端末自身の履歴
-    const step = tracking ? line * 3 : line; // ホイール1回で数行進むプログラムに合わせる
+    const wheel = tracking(term);
+    const step = wheel ? line * 3 : line; // ホイール1回で数行進むプログラムに合わせる
     on.rest += px;
     let n = Math.trunc(on.rest / step);
     if (!n) return;
     on.rest -= n * step;
-    if (own) return term.scrollLines(n);
+    if (!wheel) return term.scrollLines(n);
     for (const dir = Math.sign(n); n; n -= dir) {
       screen.dispatchEvent(new WheelEvent('wheel', { deltaY: dir, deltaMode: WheelEvent.DOM_DELTA_LINE, clientX: ax, clientY: ay, bubbles: true, cancelable: true }));
     }
@@ -93,10 +97,10 @@
     if (on) { stop(); eating = true; return swallow(e); }
     if (e.button !== 1) return;
     const el = targetOf(e.target);
-    if (!el) return;
+    if (!el && !e.target.closest?.('.term')) return;
     eating = true;
     swallow(e); // 端末の中のプログラムへは中ボタンを渡さない
-    start(el, e.clientX, e.clientY);
+    if (el) start(el, e.clientX, e.clientY);
   });
   listen('mouseup', (e) => {
     // 押したまま動かして離したら終わる。その場で離したら続ける

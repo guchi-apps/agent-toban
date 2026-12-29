@@ -20,6 +20,8 @@ while true; do printf '❯ '; IFS= read -r l || exit; case "$l" in
    echo "Would you like to proceed?"; echo "❯ 1. Yes, and auto-accept edits"; echo "  2. Yes, and manually approve edits"; echo "  3. No, keep planning"
    IFS= read -rsn1 a; clear; echo "ANS:$a";;
  *many*) seq -f 'row-%g' 1 300;;
+ *alton*) printf '\\033[?1049h'; echo "ALT-ON";;
+ *altoff*) printf '\\033[?1049l';;
  *mouse*) printf '\\033[?1000h\\033[?1006h'; echo "MOUSE-ON";;
  *osc*) printf '\\033]52;c;%s\\007\\n' "$(printf from-term | base64)";;
  *exit*) exit 0;; *) echo "GOT:$l";; esac; done
@@ -167,6 +169,15 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('押したまま下へ動かすと下へ流れる', async () => /row-300/.test(await text(page, 0)));
     await page.mouse.up({ button: 'middle' });
     assert.ok(await page.locator('#autoscroll').isHidden()); console.log('ok 離すと終わる');
+
+    // 履歴もマウスの受け付けも無い画面では始まらず、矢印キーを送らない
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('alton'); await page.keyboard.press('Enter');
+    await until('別画面にする', async () => /ALT-ON/.test(await text(page, 0)));
+    await page.mouse.click(cx, cy, { button: 'middle' }); await page.mouse.move(cx, cy - 150); await sleep(500);
+    assert.ok(await page.locator('#autoscroll').isHidden());
+    assert.doesNotMatch(await text(page, 0), /\[[AB]/); console.log('ok 流せない画面では何も送らない');
+    await page.keyboard.type('altoff'); await page.keyboard.press('Enter');
 
     await page.keyboard.press('Enter');
     await page.keyboard.type('mouse'); await page.keyboard.press('Enter');
