@@ -229,6 +229,7 @@ async function check(src, dst, pane) {
     const claude = await dst.claude();
     if (!/\d+\.\d+\.\d+ \(Claude Code\)/.test(claude)) refuse('移し先に Claude Code が入っていません。');
     if (/"loggedIn": *false/.test(claude)) refuse('移し先の Claude Code がログインしていません。移し先の端末で claude を実行してログインしてください。');
+    if (!/"loggedIn": *true/.test(claude)) refuse('移し先の Claude Code がログインしているかを確かめられません。もう一度試すか、移し先の Claude Code を更新してください。');
     const base = await dst.base(s.repo.split('/')[1]);
     if (await dst.exists(dst.join(base, '.git'))) checkOrigin(await tryText(dst.git(base, ['config', '--get', 'remote.origin.url'])), s.repo, base);
     const mode = await branchMode(src, dst, base, s);

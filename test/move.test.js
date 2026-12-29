@@ -122,7 +122,8 @@ test('移せないものは、実行する前に理由を出す', posix, async (
   for (const status of ['busy', 'waiting']) { record({ status }); assert.match(await why(), /手が止まってから/); }
   record({ cwd: w.homes.a }); assert.match(await why(), /GitHub のリポジトリではありません/);
   record({});
-  fs.writeFileSync(path.join(w.homes.local, 'auth'), '{ "loggedIn": false }'); assert.match(await why(), /ログインしていません/); fs.rmSync(path.join(w.homes.local, 'auth'));
+  fs.writeFileSync(path.join(w.homes.local, 'auth'), '{ "loggedIn": false }'); assert.match(await why(), /ログインしていません/);
+  fs.writeFileSync(path.join(w.homes.local, 'auth'), 'error\n'); assert.match(await why(), /ログインしているかを確かめられません/); fs.rmSync(path.join(w.homes.local, 'auth'));
   fs.writeFileSync(path.join(s.dir, '.git', 'MERGE_HEAD'), w.git('a', s.dir, 'rev-parse', 'HEAD')); assert.match(await why(), /途中です/); fs.rmSync(path.join(s.dir, '.git', 'MERGE_HEAD'));
   w.git('a', s.dir, 'init', '-q', path.join(s.dir, 'nested')); fs.writeFileSync(path.join(s.dir, 'nested', 'f'), ''); assert.match(await why(), /別の Git リポジトリ/); fs.rmSync(path.join(s.dir, 'nested'), { recursive: true });
   // 食い違う同じ名前のブランチ
