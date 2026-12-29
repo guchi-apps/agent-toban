@@ -53,7 +53,12 @@ test('SSH先のコマンドは引用符が入れ子でも sh として正しい'
   assert.deepEqual(out.slice(0, 8), ['-u', '-Thyperlinks', 'new-session', '-A', '-s', 'x y', '-c', `/H/it's here`]);
   // tmux が受け取るのは1つのコマンド。それを動かすと、入力したとおりに実行される
   assert.equal(out[8].startsWith('exec sh -c '), true);
-  assert.equal(execFileSync('sh', ['-c', out[8]], { env: { ...process.env, SHELL: '/bin/bash', X: 'x  y' }, stdio: ['ignore', 'pipe', 'ignore'] }).toString(), 'a b x  y\n');
+  // 対話シェルは、端末を持つ裏のプロセスから起こすと止まったまま戻らないので、端末から切り離し（detached）、個人の設定も読ませない
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-home-'));
+  try {
+    fs.writeFileSync(path.join(home, '.hushlogin'), '');
+    assert.equal(execFileSync('sh', ['-c', out[8]], { env: { ...process.env, HOME: home, SHELL: '/bin/bash', X: 'x  y' }, stdio: ['ignore', 'pipe', 'ignore'], detached: true }).toString(), 'a b x  y\n');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
 // 接続先で tmux が動かすコマンドを、偽のコマンドと空のホームで実際に動かす
@@ -67,7 +72,7 @@ function runRemote(p, { files = {}, env = {}, cwd = 'work' } = {}) {
     fs.writeFileSync(path.join(home, '.bash_profile'), `export PATH="${home}/bin:/usr/bin:/bin"\n${Object.entries(env).map(([k, v]) => `export ${k}='${v}'`).join('\n')}\n`);
     const cmd = buildLaunch({ place: 'ssh', host: 'u@h', tmux: 't', dir: '~/work', sessionId: id, ...p }).args.at(-1);
     const shell = withFakeTmux(`for a in "$@"; do :; done; printf %s "$a"`, (PATH) => execFileSync('sh', ['-c', cmd], { env: { HOME: home, PATH } }).toString());
-    const r = spawnSync('sh', ['-c', shell], { cwd: path.join(home, cwd), env: { HOME: home, SHELL: '/bin/bash', PATH: '/usr/bin:/bin' }, input: '\n' });
+    const r = spawnSync('sh', ['-c', shell], { cwd: path.join(home, cwd), env: { HOME: home, SHELL: '/bin/bash', PATH: '/usr/bin:/bin' }, input: '\n', detached: true }); // detached の理由は上の引用符のテストと同じ
     return { code: r.status, out: r.stdout.toString().replaceAll(home, '~') };
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 }
