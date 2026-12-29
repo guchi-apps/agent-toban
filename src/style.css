@@ -138,14 +138,26 @@ h2 { font-size: 12px; font-weight: 700; color: var(--dim); margin: 0 0 3px 6px; 
 /* グループは囲まず、罫線と余白で区切る */
 .group { border-top: 1px solid var(--line); padding: 9px 0 6px; }
 .group:first-child { border-top: 0; padding-top: 2px; }
-/* あなたの番: 返事を待っているものを1行ずつ */
-.todo { background: var(--panel2); border: 1px solid var(--line); border-radius: var(--r); padding: 8px 4px 4px; margin-bottom: 10px; }
-.todo h2 b { color: var(--ink); margin-left: 6px; }
+/* あなたの番: 返事を待っているものを1行ずつ。あとで見る: ★を付けたもの */
+.todo, .pinned { background: var(--panel2); border: 1px solid var(--line); border-radius: var(--r); padding: 8px 4px 4px; margin-bottom: 10px; }
+:is(.todo, .pinned) h2 b { color: var(--ink); margin-left: 6px; }
 .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
 .list button { width: 100%; background: none; text-align: left; padding: 5px 8px; display: grid; grid-template-columns: 10px minmax(0, 1fr); column-gap: 9px; align-items: center; }
 .list button:hover { background: var(--raise); }
 .list button[aria-current=true] { background: var(--select); }
 .list button.mini { grid-template-columns: 10px minmax(0, 1fr) auto; }
+.list button.mini:has(.starred:not(:empty)) { grid-template-columns: 10px minmax(0, 1fr) auto auto; }
+.mini .starred { font-size: 12px; }
+.mini .starred:empty { display: none; }
+.mini .origin { display: inline-block; width: 12px; height: 12px; vertical-align: -1px; margin-right: 5px; color: #c9ced8; }
+/* ★は行の右端に重ねる。付いていない星は、行に乗せたときとキーボードで選んだときだけ見せる（色は白。琥珀色は確認待ちだけ） */
+.list li { position: relative; }
+.list button:not(.mini, .star) { padding-right: 30px; }
+.list button.star { position: absolute; top: 4px; right: 3px; width: 24px; height: 22px; display: block; padding: 0; text-align: center; font-size: 15px; line-height: 22px; color: var(--dim); opacity: 0; }
+.list li:hover .star, .list button.star:focus-visible, .list button.star[aria-pressed=true] { opacity: 1; }
+.list button.star[aria-pressed=true] { color: var(--ink); }
+.list button.star:hover { background: var(--line); color: var(--ink); }
+.list .repo { flex: none; max-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mini .st { font-size: 11px; color: var(--dim); }
 .list .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list button.closed .name { color: var(--closed); }

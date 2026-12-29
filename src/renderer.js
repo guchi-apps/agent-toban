@@ -9,7 +9,7 @@ const THEME = {
   brightBlack: '#6f868f', brightRed: '#f6a99b', brightGreen: '#9fe3bb', brightYellow: '#f5d385', brightBlue: '#aab9ff', brightMagenta: '#dab7ea', brightCyan: '#95d6e4', brightWhite: '#ffffff',
 };
 
-let state = { hosts: [], panes: [], columns: 0, fontSize: 13, recent: [], recentRepos: [], lastNew: {}, issueDeckUrl: '', rightWidth: 0 };
+let state = { hosts: [], panes: [], stars: [], columns: 0, fontSize: 13, recent: [], recentRepos: [], lastNew: {}, issueDeckUrl: '', rightWidth: 0 };
 let home = '', workRoot = '', sep = '/';
 const views = new Map(); // pane.id -> 画面側の実体（端末・状態）
 const remote = new Map(); // host.target -> { sessions, error, loading }
@@ -194,6 +194,7 @@ async function endPane(id) {
     const r = remote.get(p.host);
     if (r?.sessions) r.sessions = r.sessions.filter((s) => s.name !== p.tmux);
     if (r?.loading) r.stale = true; // 取得中の一覧は終了前のものかもしれないので、捨てて取り直させる
+    unstar(starKey(p));
   }
   await removePane(id);
 }
@@ -205,6 +206,7 @@ async function removePane(id, grab = true) {
   await bridge.kill(id);
   if (!views.has(id)) return;
   stopReading(v); v.term.dispose(); v.root.remove(); views.delete(id);
+  if (local) unstar(starKey(v.pane)); // 接続先のものは一覧に残って開き直せるので、★も残す
   state.panes = state.panes.filter((p) => p.id !== id);
   if (focused === id) { focused = null; const next = orderedPanes()[0]; if (next) focusPane(next.id, grab); }
   layout(); save();
@@ -502,7 +504,38 @@ function groups() {
   }
   return list.sort((a, b) => !a.repo - !b.repo || a.name.localeCompare(b.name));
 }
-const orderedPanes = () => groups().flatMap((g) => g.panes);
+// 画面に出ている順（★を付けたものが先）
+const orderedPanes = () => {
+  const panes = groups().flatMap((g) => g.panes);
+  return [...panes.filter((p) => starred(starKey(p))), ...panes.filter((p) => !starred(starKey(p)))];
+};
+/* ---------- ★（あとで見る） ---------- */
+// 接続先のものは、開いていてもいなくても同じセッションを指すように、接続先とセッション名で覚える
+const starKey = (p) => (p.place === 'ssh' ? `${p.host}|${p.tmux}` : p.id);
+const restKey = (h, s) => `${h.target}|${s.name}`;
+const starred = (key) => state.stars.includes(key);
+function unstar(key) {
+  if (!starred(key)) return;
+  state.stars = state.stars.filter((k) => k !== key); save(); renderSide();
+}
+function toggleStar(key) {
+  if (starred(key)) return unstar(key);
+  state.stars = [...state.stars, key].slice(-100); // 終わったセッションの分が溜まり続けないように
+  save(); renderSide();
+}
+function starButton(key, label) {
+  const on = starred(key), text = on ? '★を外す' : '★を付けて「あとで見る」に固定';
+  const b = el('button', { className: 'star', textContent: on ? '★' : '☆', title: text, ariaLabel: `${label}: ${text}` });
+  b.setAttribute('aria-pressed', on);
+  b.dataset.star = key;
+  b.onmousedown = (e) => e.preventDefault(); // 端末の入力の焦点を奪わない
+  b.onclick = (e) => {
+    toggleStar(key);
+    // キーボードで押したときは、描き直した同じ星に焦点を戻す
+    if (!e.detail) requestAnimationFrame(() => [...document.querySelectorAll('#session-list .star')].find((x) => x.dataset.star === key)?.focus());
+  };
+  return b;
+}
 // 見出しにリポジトリ名が出るので、自動で付けた名前からは省く
 function shortName(title, repo) {
   if (!repo) return title;
@@ -546,12 +579,12 @@ function paneLabel(p, repo) {
   if (guessed) return { num: `#${guess.number}`, name: guessed };
   return { name: p.topic || name };
 }
-function item({ status, fresh, num, name, device, tone = '', origin, model, tip, onclick, current }) {
+function item({ status, fresh, num, name, repo, device, tone = '', origin, model, tip, onclick, current, key }) {
   const b = el('button', { onclick, title: tip }, el('span', { className: 'lamp' }), el('span', { className: 'name' }, num ? el('span', { className: 'num', textContent: num }) : '', name),
-    el('span', { className: 'meta' }, el('span', { className: 'st', textContent: STATUS[status] }), el('span', { className: `dev${tone}`, textContent: device }), originIcon(origin),
+    el('span', { className: 'meta' }, repo ? el('span', { className: 'repo', textContent: repo }) : '', el('span', { className: 'st', textContent: STATUS[status] }), el('span', { className: `dev${tone}`, textContent: device }), originIcon(origin),
       model ? el('span', { className: 'model', textContent: model }) : ''));
   b.dataset.s = status; b.classList.toggle('fresh', !!fresh); if (current) b.setAttribute('aria-current', 'true');
-  return el('li', {}, b);
+  return el('li', {}, b, starButton(key, [num, name].filter(Boolean).join(' ')));
 }
 // 「あなたの番」: 返事をしないと進まないもの。下の一覧の並びは変えず、同じものを1行で重ねて出す。
 // リポジトリの見出しが無いので、名前からリポジトリ名を省かない
@@ -560,19 +593,21 @@ function todoItems(gs) {
   for (const g of gs) {
     for (const p of g.panes) {
       const v = views.get(p.id);
-      if (v) list.push({ turn: turnOf(v), fresh: v.status === 'done', ...paneLabel(p, ''), device: deviceOf(p), current: p.id === focused, onclick: () => focusPane(p.id) });
+      if (v) list.push({ turn: turnOf(v), fresh: v.status === 'done', ...paneLabel(p, ''), device: deviceOf(p), origin: p, key: starKey(p), current: p.id === focused, onclick: () => focusPane(p.id) });
     }
     // 開いていないものは自動で動くセッションも多いので、手が止まっているだけなら IssueDeck の Issue に限る
     for (const { h, s } of g.rest) {
       const turn = restTurn(h, s);
-      if (turn === 'waiting' || s.issue) list.push({ turn, ...restLabel(h, s), device: h.name, onclick: () => openRemote(h, s) });
+      if (turn === 'waiting' || s.issue) list.push({ turn, ...restLabel(h, s), device: h.name, origin: s, key: restKey(h, s), onclick: () => openRemote(h, s) });
     }
   }
   return ['waiting', 'ask'].flatMap((t) => list.filter((x) => x.turn === t));
 }
-function todoItem({ turn, fresh, num, name, device, current, onclick }) {
+function todoItem({ turn, fresh, num, name, device, origin, key, current, onclick }) {
   const b = el('button', { className: 'mini', onclick, title: `${[num, name].filter(Boolean).join(' ')}\n${device}` }, el('span', { className: 'lamp' }),
-    el('span', { className: 'name' }, num ? el('span', { className: 'num', textContent: num }) : '', name), el('span', { className: 'st', textContent: STATUS[turn] }));
+    // IssueDeck でも返事できるものを見分けられるように、IssueDeck で始めた印だけを出す
+    el('span', { className: 'name' }, originOf(origin) === 'deck' ? originIcon(origin) : '', num ? el('span', { className: 'num', textContent: num }) : '', name), el('span', { className: 'st', textContent: STATUS[turn] }),
+    el('span', { className: 'starred', textContent: starred(key) ? '★' : '' }));
   b.dataset.s = turn; b.classList.toggle('fresh', !!fresh); if (current) b.setAttribute('aria-current', 'true');
   return el('li', {}, b);
 }
@@ -581,11 +616,12 @@ function todoSection(gs) {
   return list.length ? [el('section', { className: 'todo', ariaLabel: 'あなたの番' }, el('h2', { title: '返事を待っているエージェント' }, 'あなたの番', el('b', { textContent: list.length })),
     el('ul', { className: 'list' }, ...list.map(todoItem)))] : [];
 }
-function paneItem(p, repo) {
+// repoTag: リポジトリの見出しの外（あとで見る）に出すときの、行に添える名前
+function paneItem(p, repo, repoTag) {
   const v = views.get(p.id);
   const { num, name } = paneLabel(p, repo);
   const full = [num, name].filter(Boolean).join(' ');
-  const li = item({ status: turnOf(v), fresh: v.status === 'done', num, name, device: deviceOf(p), tone: p.place === 'ssh' ? toneOf(p.host) : '', origin: p, model: modelOf(v), tip: `${full}\n${full === p.title ? '' : `${p.title}\n`}${placeText(p)}${optsText(p)}`, onclick: () => focusPane(p.id), current: p.id === focused });
+  const li = item({ key: starKey(p), repo: repoTag, status: turnOf(v), fresh: v.status === 'done', num, name, device: deviceOf(p), tone: p.place === 'ssh' ? toneOf(p.host) : '', origin: p, model: modelOf(v), tip: `${full}\n${full === p.title ? '' : `${p.title}\n`}${placeText(p)}${optsText(p)}`, onclick: () => focusPane(p.id), current: p.id === focused });
   li.firstChild.dataset.pane = p.id;
   return li;
 }
@@ -593,10 +629,10 @@ function restLabel(h, s) {
   const issue = shownIssue(s), title = issue && issueTitle(h.target, issue);
   return { title, num: title ? `#${issue.number}` : '', name: title || (s.issue ? `#${s.issue.number}` : s.topic || s.name) };
 }
-function restItem({ h, s }) {
+function restItem({ h, s }, repoTag) {
   const { title, num, name } = restLabel(h, s);
   const tip = `${title || s.topic ? `${[num, name].filter(Boolean).join(' ')}\n` : ''}${s.name}\n${s.issue ? `IssueDeck ${s.issue.repo}#${s.issue.number}\n` : ''}${s.path}\n押すと開きます`;
-  const li = item({ status: restTurn(h, s), num, name, device: h.name, tone: toneOf(h.target), origin: s, model: modelLabel(s.model), tip, onclick: () => openRemote(h, s) });
+  const li = item({ key: restKey(h, s), repo: repoTag, status: restTurn(h, s), num, name, device: h.name, tone: toneOf(h.target), origin: s, model: modelLabel(s.model), tip, onclick: () => openRemote(h, s) });
   li.firstChild.classList.add('closed');
   li.firstChild.dataset.tmux = s.name;
   return li;
@@ -619,15 +655,32 @@ function drawHosts() {
   const bad = state.hosts.some((h) => remote.get(h.target)?.error), label = bad ? '設定（接続できない接続先があります）' : '設定';
   const b = $('#settings'); b.classList.toggle('bad', bad); b.title = label; b.setAttribute('aria-label', label);
 }
+// ★を付けたものは「あとで見る」へ移し、残りをリポジトリごとに並べる
+function listSections(gs) {
+  const pinned = [], sections = [];
+  for (const g of gs) {
+    const items = [];
+    for (const p of g.panes) {
+      if (!views.has(p.id)) continue;
+      if (starred(starKey(p))) pinned.push(paneItem(p, g.repo, g.name)); else items.push(paneItem(p, g.repo));
+    }
+    for (const x of g.rest) {
+      if (starred(restKey(x.h, x.s))) pinned.push(restItem(x, g.name)); else items.push(restItem(x));
+    }
+    if (items.length) sections.push(el('section', { className: 'group' }, el('h2', { textContent: g.name, title: g.repo || 'リポジトリが分からないもの' }), el('ul', { className: 'list' }, ...items)));
+  }
+  if (pinned.length) {
+    sections.unshift(el('section', { className: 'pinned', ariaLabel: 'あとで見る' }, el('h2', { title: '★を付けたエージェント' }, '★ あとで見る', el('b', { textContent: pinned.length })),
+      el('ul', { className: 'list' }, ...pinned)));
+  }
+  return sections;
+}
 let sideQueued = false;
 function renderSide() { if (!sideQueued) { sideQueued = true; requestAnimationFrame(() => { sideQueued = false; drawSide(); }); } }
 function drawSide() {
   const vs = state.panes.map((p) => views.get(p.id)).filter(Boolean);
   const gs = groups();
-  $('#session-list').replaceChildren(...todoSection(gs), ...(gs.length ? gs.map((g) => el('section', { className: 'group' },
-    el('h2', { textContent: g.name, title: g.repo || 'リポジトリが分からないもの' }),
-    el('ul', { className: 'list' }, ...g.panes.filter((p) => views.has(p.id)).map((p) => paneItem(p, g.repo)), ...g.rest.map(restItem)),
-  )) : [el('p', { className: 'note', textContent: '開いているエージェントはありません' })]));
+  $('#session-list').replaceChildren(...todoSection(gs), ...(gs.length ? listSections(gs) : [el('p', { className: 'note', textContent: '開いているエージェントはありません' })]));
   drawHosts();
   for (const v of vs) {
     drawState(v);
@@ -671,7 +724,7 @@ function closeGone(target, sessions) {
     if (p.place !== 'ssh' || p.host !== target) continue;
     if (sessions.some((s) => s.name === p.tmux)) {
       if (!p.seen && !p.attach && Date.now() - v.startedAt >= QUICK_EXIT) { p.seen = true; save(); }
-    } else if ((p.seen || p.attach) && v.status === 'stopped' && !v.ending) removePane(p.id, false);
+    } else if ((p.seen || p.attach) && v.status === 'stopped' && !v.ending) { unstar(starKey(p)); removePane(p.id, false); }
   }
 }
 async function removeHost(h) {
