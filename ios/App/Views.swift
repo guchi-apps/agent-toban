@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-private let background = Color(red: 0.047, green: 0.059, blue: 0.078)
+private let screenBackground = Color(red: 0.047, green: 0.059, blue: 0.078)
 /// 人の操作が要るものにだけ使う
 private let amber = Color(red: 0.902, green: 0.741, blue: 0.384)
 
@@ -52,7 +52,7 @@ struct SessionList: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .background(background)
+        .background(screenBackground)
         .navigationTitle("Agent Toban")
         .toolbar {
             Button { settings = true } label: { Image(systemName: "gearshape") }
@@ -121,7 +121,7 @@ struct SessionView: View {
             if let screen, screen.status == "waiting" { card(screen) }
             input
         }
-        .background(background)
+        .background(screenBackground)
         .navigationTitle(row.session.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
