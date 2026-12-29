@@ -62,6 +62,7 @@ function mount(pane) {
   root.setAttribute('aria-label', pane.title);
   $('#grid').append(root);
   term.open(box);
+  box.terminal = term; // 中ボタンの自動スクロール（autoscroll.js）が使う
 
   const v = { pane, term, fit, root, box, st, model, prBtn, used: '', polledModelAt: 0, title, closeBtn, endBtn, card: null, status: 'starting', running: false, lastOut: 0, quietSince: 0, over: null };
   views.set(pane.id, v);

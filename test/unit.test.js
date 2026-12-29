@@ -374,6 +374,15 @@ test('画面の文字から画像のパスを拾う（URL の一部と画像以�
   assert.equal(imageType('A.PNG'), 'image/png');
   assert.equal(imageType('a.zip'), '');
 });
+test('中ボタンの自動スクロール: 印の近くは止まり、離すほど速く、上限がある', () => {
+  const { scrollSpeed } = require('../src/autoscroll');
+  assert.equal(scrollSpeed(0), 0);
+  assert.equal(scrollSpeed(-12), 0);
+  assert.ok(scrollSpeed(40) > 0 && scrollSpeed(-40) === -scrollSpeed(40));
+  assert.ok(scrollSpeed(200) > scrollSpeed(100) * 2);
+  assert.equal(scrollSpeed(5000), 4000);
+});
+
 test('接続先のファイルは、絶対パスと中身を出し、無い・大きすぎるは終了コードで分ける', { skip: process.platform === 'win32' }, () => {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-'));
   const run = (p) => execFileSync('sh', ['-s'], { input: remoteReadCommand(p), env: { HOME: h, PATH: process.env.PATH }, stdio: 'pipe' }).toString();
