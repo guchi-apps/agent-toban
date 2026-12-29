@@ -65,6 +65,36 @@
     const t = String(raw || '').match(/^[✳\u2800-\u28ff]\s*(.+)$/)?.[1].trim();
     return !t || t === 'Claude Code' || t === name || /^[\w.-]+ #\d+$/.test(t) ? '' : t;
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = { classify, choices, confirmText, agentTitle };
-  else { root.classify = classify; root.choices = choices; root.confirmText = confirmText; root.agentTitle = agentTitle; }
+  // モデルの識別子を画面に出す名前にする。"claude-opus-5-5" → "Claude Opus 5.5"、起動時の指定の "opus[1m]" → "Claude Opus"。
+  // Claude 以外の名前はそのまま返す
+  function modelLabel(id) {
+    const s = String(id || '').replace(/\[[^\]]*\]$/, '');
+    if (/^(fable|opus|sonnet|haiku)$/.test(s)) return `Claude ${s[0].toUpperCase()}${s.slice(1)}`;
+    const m = s.match(/^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?$/) || s.match(/^claude-(\d)(?:-(\d))?-([a-z]+)(?:-\d{8})?$/);
+    if (!m) return s;
+    const [name, major, minor] = /^\d/.test(m[1]) ? [m[3], m[1], m[2]] : [m[1], m[2], m[3]];
+    return `Claude ${name[0].toUpperCase()}${name.slice(1)} ${major}${minor ? `.${minor}` : ''}`;
+  }
+  // IssueDeck のセッション名は "<リポジトリ名>-<用途>-…"。作業フォルダからリポジトリが分からないときのまとめ先に使う。
+  // 持ち主は名前に無いので、分かっている "owner/repo" が1つに決まればそれに合わせ、決まらなければ名前だけを返す。
+  // ここで分かる issue は一覧の表示用。ペインには持たせない（共有フォルダの別の会話ログを読んでしまう）
+  const SESSION = /^(.+?)-(?:issue-([1-9]\d{0,8})|remote-[a-z0-9]+|(?:code|plan)-review-\d+|review-fix-\d+|(?:codex-pr-review|release-verify|release-review)-\d+-[0-9a-f]+|release-fix-\d+-[\w-]+)$/;
+  const safeName = (s) => s.replace(/[^A-Za-z0-9_-]/g, '-').toLowerCase(); // IssueDeck が名前を作るときの置き換え
+  function sessionRepo(name, known = []) {
+    const m = String(name || '').match(SESSION);
+    if (!m) return null;
+    const found = new Map(known.filter((r) => r && safeName(r.split('/').pop()) === m[1].toLowerCase()).map((r) => [r.toLowerCase(), r]));
+    const full = found.size === 1 ? [...found.values()][0] : null;
+    return { repo: full || m[1], issue: full && m[2] ? { repo: full, number: Number(m[2]) } : null };
+  }
+  // 手が止まっているとき（idle・done）に、一覧と見出しへ出す状態。それ以外は元の状態のまま返す。
+  //   agent  AI のエージェントか（ただの端末は「待機中」のまま）
+  //   pr     作業ブランチのPR { number, state: 'open' | 'merged' }。無ければ null、まだ調べていなければ undefined
+  function turnState(status, { agent, pr } = {}) {
+    if (status !== 'idle' && status !== 'done') return status;
+    if (!agent || pr === undefined) return 'idle';
+    return pr ? { open: 'review', merged: 'merged' }[pr.state] : 'ask';
+  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = { turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo };
+  else { root.sessionRepo = sessionRepo; root.turnState = turnState; root.modelLabel = modelLabel; root.classify = classify; root.choices = choices; root.confirmText = confirmText; root.agentTitle = agentTitle; }
 })(typeof window !== 'undefined' ? window : globalThis);

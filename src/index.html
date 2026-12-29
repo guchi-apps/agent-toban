@@ -9,7 +9,7 @@
 </head>
 <body>
 <aside id="side">
-  <button id="new" class="primary" title="Ctrl+Shift+N">エージェントを追加</button>
+  <button id="new" class="primary" title="Ctrl+Shift+N">＋ エージェントを追加</button>
   <div id="session-list" aria-label="エージェント一覧"></div>
 </aside>
 <main>
@@ -24,7 +24,7 @@
   <div id="empty" hidden>
     <h1>まだ何も開いていません</h1>
     <p>AIエージェントを追加すると、ここに画面が出ます。<br>右の一覧から、SSH接続先で動いているセッションも開けます。</p>
-    <button class="primary" id="new2">エージェントを追加</button>
+    <button class="primary" id="new2">＋ エージェントを追加</button>
   </div>
   <form id="cast" hidden>
     <div id="cast-targets"></div>
@@ -55,26 +55,25 @@
 <dialog id="dlg-new">
   <form method="dialog">
     <h1>エージェントを追加</h1>
+    <div class="dlg-body">
     <fieldset class="choices" id="f-agent">
       <legend>種類</legend>
-      <label><input type="radio" name="agent" value="claude" checked><span>Claude Code</span></label>
-      <label><input type="radio" name="agent" value="codex"><span>Codex</span></label>
-      <label><input type="radio" name="agent" value="gemini"><span>Gemini</span></label>
-      <label><input type="radio" name="agent" value="shell"><span>ターミナル</span></label>
-      <label><input type="radio" name="agent" value="custom"><span>その他</span></label>
+      <div class="seg-row"></div>
     </fieldset>
     <label class="field" id="row-command" hidden>実行するコマンド<input id="f-command" placeholder="aider --model sonnet" spellcheck="false"></label>
     <div class="cols" id="row-opts">
-      <label class="field">モデル<input id="f-model" list="models" placeholder="指定しない" autocomplete="off" spellcheck="false"></label>
+      <label class="field">モデル<select id="f-model"></select></label>
       <label class="field" id="row-effort">エフォート<select id="f-effort"></select></label>
-      <datalist id="models"></datalist>
     </div>
+    <p class="hint where" id="f-note" hidden></p>
     <label class="field">動かす場所<select id="f-place"></select></label>
     <fieldset class="choices" id="f-mode">
       <legend>何をする</legend>
+      <div class="seg-row">
       <label><input type="radio" name="mode" value="new" checked><span>新しく作る</span></label>
       <label><input type="radio" name="mode" value="repo"><span>リポジトリで作業</span></label>
       <label><input type="radio" name="mode" value="dir"><span>フォルダを指定</span></label>
+      </div>
     </fieldset>
     <label class="field" id="row-name">名前<input id="f-name" placeholder="空欄なら日時" spellcheck="false"></label>
     <div class="field" id="row-repo" hidden>
@@ -87,6 +86,7 @@
       <datalist id="recent"></datalist>
     </div>
     <p class="hint where" id="f-where"></p>
+    </div>
     <p class="error" id="new-error" role="alert"></p>
     <menu><button type="button" class="quiet" data-close>キャンセル</button><button class="primary" type="submit">追加</button></menu>
   </form>
@@ -171,6 +171,8 @@
 <script src="../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
 <script src="classify.js"></script>
 <script src="links.js"></script>
+<script src="agents.js"></script>
+<script src="autoscroll.js"></script>
 <script src="renderer.js"></script>
 </body>
 </html>

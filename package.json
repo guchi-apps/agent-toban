@@ -1,7 +1,7 @@
 {
   "name": "agent-toban",
   "productName": "Agent Toban",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "複数の AI エージェントを並べて動かす Windows デスクトップアプリ",
   "main": "src/main.js",
@@ -44,6 +44,7 @@
     "files": [
       "src/**",
       "assets/icon.*",
+      "assets/fonts/*",
       "!**/*.{pdb,map}",
       "!node_modules/node-pty/{src,deps,third_party,scripts,build,typings}/**",
       "!node_modules/node-pty/prebuilds/{darwin,win32-arm64}*/**",

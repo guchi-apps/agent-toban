@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
-const { buildLaunch, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript, issueTitleScript, limiter, remoteReadCommand, FILE_MAX_BYTES } = require('./spec');
+const { AGENTS } = require('./agents');
+const { FIXED_BRANCHES, prArgs, parsePrRow, choosePr, prScript, parsePrs, buildLaunch, localEnv, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript, issueTitleScript, limiter, remoteReadCommand, FILE_MAX_BYTES, transcriptModel } = require('./spec');
 const { fileTarget } = require('./links');
 const { createUpdater } = require('./updater');
 
@@ -122,9 +123,11 @@ ipcMain.handle('pty:start', async (_e, id, pane, { cols, rows, resume }) => {
     if (!fs.existsSync(pane.dir) || !fs.statSync(pane.dir).isDirectory()) throw new Error(`フォルダが見つかりません: ${pane.dir}`);
     cwd = pane.dir;
   }
+  let env = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' };
+  if (local) env = localEnv(pane, env, { cwd: fs.realpathSync(cwd), home: fs.realpathSync(os.homedir()) });
   const proc = pty.spawn(local ? file : sshPath(), args, {
     name: 'xterm-256color', cols, rows, cwd,
-    env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+    env,
   });
   ptys.set(id, { proc, local });
   proc.onData((d) => send('pty:data', id, d));
@@ -175,6 +178,37 @@ ipcMain.handle('issue:title', (_e, host, issue) => titleSlot(() => new Promise((
   child.stdin.end(script);
 })));
 
+// 作業ブランチのPR。items は [{ dir, repo }]、結果は同じ並びの [{ ok, pr }]。host が無ければこのPC
+const quietRun = (file, args) => new Promise((resolve, reject) => {
+  execFile(file, args, { timeout: 20000, windowsHide: true }, (err, stdout) => (err ? reject(err) : resolve(stdout.trim())));
+});
+async function localPr({ dir, repo }) {
+  const none = { ok: true, pr: null }, run = (...a) => quietRun('git', ['-C', String(dir), ...a]);
+  const branch = await run('symbolic-ref', '-q', '--short', 'HEAD').catch(() => '');
+  if (!branch || FIXED_BRANCHES.includes(branch) || githubRepo(`https://github.com/${repo}`) !== repo) return none;
+  if (await run('rev-parse', '--abbrev-ref', 'origin/HEAD').catch(() => '') === `origin/${branch}`) return none;
+  let out;
+  try { out = await quietRun('gh', prArgs(repo, branch)); } catch { return { ok: false }; }
+  const rows = out.split(/\r?\n/).map(parsePrRow).filter(Boolean);
+  for (const r of rows) {
+    const known = await run('cat-file', '-e', `${r.sha}^{commit}`).then(() => true, () => false);
+    r.ahead = known && !(await run('merge-base', '--is-ancestor', 'HEAD', r.sha).then(() => true, () => false));
+  }
+  return { ok: true, pr: choosePr(rows) };
+}
+ipcMain.handle('pr:list', async (_e, host, items) => {
+  const failed = items.map(() => ({ ok: false }));
+  if (!host) return Promise.all(items.map((x) => localPr(x).catch(() => ({ ok: false }))));
+  let args, script;
+  try { args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), 'sh -s']; script = prScript(items); } catch { return failed; }
+  return new Promise((resolve) => {
+    // 途中で時間切れになっても、調べ終えた分は使う
+    const child = execFile(sshPath(), args, { timeout: 60000, windowsHide: true, maxBuffer: 4 << 20 }, (_err, stdout) => resolve(parsePrs(stdout, items.length)));
+    child.stdin.on('error', () => {});
+    child.stdin.end(script);
+  });
+});
+
 // 選択肢に出すリポジトリの一覧。host が無ければこのPCの gh、あれば接続先の gh で取る。
 // 取れない理由は reason（nogh / auth / other）で返し、画面が案内を出し分ける
 const repoFailure = (err, stderr) => ({
@@ -220,8 +254,8 @@ function readTail(file) {
     return buf.toString('utf8');
   } finally { fs.closeSync(fd); }
 }
-function localTranscript(sessionId) {
-  const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+function localTranscript(sessionId, configDir) {
+  const root = path.join(configDir ? path.join(os.homedir(), configDir) : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
   let best = null;
   for (const d of fs.existsSync(root) ? fs.readdirSync(root) : []) {
     const f = path.join(root, d, `${sessionId}.jsonl`);
@@ -239,11 +273,15 @@ ipcMain.handle('transcript:pending', async (_e, pane) => {
   let text;
   // IssueDeck が起こしたセッションはIDが分からないので、作業フォルダの最新の会話ログを読む
   if (pane.issue && pane.place === 'ssh' && pane.dir) text = await remoteTranscript(pane.host, { dir: pane.dir });
-  else if (pane.agent === 'claude' && !pane.attach && UUID_RE.test(pane.sessionId || '')) {
-    text = pane.place === 'ssh' ? await remoteTranscript(pane.host, { sessionId: pane.sessionId }) : localTranscript(pane.sessionId);
+  else if (AGENTS[pane.agent]?.log && !pane.attach && UUID_RE.test(pane.sessionId || '')) {
+    const { configDir } = AGENTS[pane.agent];
+    text = pane.place === 'ssh' ? await remoteTranscript(pane.host, { sessionId: pane.sessionId, configDir }) : localTranscript(pane.sessionId, configDir);
   } else return null;
   return pendingFromTranscript(text);
 });
+
+// このPCの Claude Code が使っているモデル（接続先は remote:list で一覧と一緒に読む）
+ipcMain.handle('transcript:model', (_e, pane) => (AGENTS[pane.agent]?.log && pane.place !== 'ssh' && UUID_RE.test(pane.sessionId || '') ? transcriptModel(localTranscript(pane.sessionId, AGENTS[pane.agent].configDir)) : ''));
 
 /* ---------- IssueDeck の埋め込み ----------
  * 左の画面に IssueDeck を開く。ログインは専用の保存領域（persist:issuedeck）に残る。
@@ -253,7 +291,7 @@ let deck = null;
 const httpUrl = (u) => { try { const x = new URL(String(u)); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
 function deckView() {
   if (deck && !deck.webContents.isDestroyed()) return deck;
-  deck = new WebContentsView({ webPreferences: { partition: 'persist:issuedeck', sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  deck = new WebContentsView({ webPreferences: { partition: 'persist:issuedeck', enableBlinkFeatures: 'MiddleClickAutoscroll', sandbox: true, contextIsolation: true, nodeIntegration: false } });
   const wc = deck.webContents;
   // Electron は指定が無いと権限要求を確認なしで許可する。通知・カメラ・位置情報などは断り、コピーボタンの書き込みだけ通す
   const allowed = (permission) => permission === 'clipboard-sanitized-write';

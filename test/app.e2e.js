@@ -19,6 +19,9 @@ while true; do printf '❯ '; IFS= read -r l || exit; case "$l" in
  *plan*) mkdir -p "$HOME/.claude/projects/fake"; printf '%s\n' "$PLAN" >> "$HOME/.claude/projects/fake/$SID.jsonl"
    echo "Would you like to proceed?"; echo "❯ 1. Yes, and auto-accept edits"; echo "  2. Yes, and manually approve edits"; echo "  3. No, keep planning"
    IFS= read -rsn1 a; clear; echo "ANS:$a";;
+ *many*) seq -f 'row-%g' 1 300;;
+ *alton*) printf '\\033[?1049h'; echo "ALT-ON";;
+ *altoff*) printf '\\033[?1049l';;
  *mouse*) printf '\\033[?1000h\\033[?1006h'; echo "MOUSE-ON";;
  *osc*) printf '\\033]52;c;%s\\007\\n' "$(printf from-term | base64)";;
  *exit*) exit 0;; *) echo "GOT:$l";; esac; done
@@ -27,6 +30,7 @@ fs.writeFileSync(path.join(tmp, '.bash_profile'), `export PATH="${bin}:$PATH"\n`
 // 偽の gh: このPCと接続先のリポジトリ一覧と、Issue の見出し
 fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh
 case "$2" in repos/*/issues/*) echo '見本の見出し'; exit 0;; esac
+case "$*" in *'head=someone:issue-248 '*) printf '9\\topen\\tfalse\\t0000000000000000000000000000000000000000\\n'; exit 0;; */pulls*) exit 0;; esac
 printf 'someone/other-repo\\tfalse\\t2026-01-02T00:00:00Z\\nsomeone/my-repo\\ttrue\\t2026-01-01T00:00:00Z\\n'
 `, { mode: 0o755 });
 // 専用の sshd と、それを使うための ssh ラッパー
@@ -61,7 +65,7 @@ const add = async (page, { agent = 'claude', place = 'local', mode = 'dir', dir,
   await page.selectOption('#f-place', place);
   await page.locator(`input[value=${mode}] + span`).click();
   if (command) await page.fill('#f-command', command);
-  if (model !== undefined) await page.fill('#f-model', model);
+  if (model !== undefined) await page.selectOption('#f-model', model);
   if (effort !== undefined) await page.selectOption('#f-effort', effort);
   if (mode === 'dir') await page.fill('#f-dir', dir || '');
   if (mode === 'new') await page.fill('#f-name', name || '');
@@ -150,6 +154,32 @@ const copyImage = (page) => page.evaluate(async () => {
     await page.keyboard.type(`osc`); await page.keyboard.press('Enter');
     await until('端末からのコピーがクリップボードに入る', async () => (await clip(({ clipboard }) => clipboard.readText())) === 'from-term');
 
+    // 中ボタン: 押した場所より上へ動かすと履歴へ流れ、もう一度押すと止まる
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('many'); await page.keyboard.press('Enter');
+    await until('長い出力', async () => /row-300/.test(await text(page, 0)));
+    const tb = await page.locator('.pane').nth(0).locator('.term').boundingBox(), cx = tb.x + tb.width / 2, cy = tb.y + tb.height / 2;
+    await page.mouse.click(cx, cy, { button: 'middle' });
+    assert.ok(await page.locator('#autoscroll').isVisible());
+    await page.mouse.move(cx, cy - 150);
+    await until('中ボタンで端末が上へ流れる', async () => !/row-300/.test(await text(page, 0)));
+    await page.mouse.click(cx, cy, { button: 'middle' });
+    assert.ok(await page.locator('#autoscroll').isHidden()); console.log('ok もう一度押すと終わる');
+    await page.mouse.move(cx, cy);
+    await page.mouse.down({ button: 'middle' }); await page.mouse.move(cx, cy + 250, { steps: 5 });
+    await until('押したまま下へ動かすと下へ流れる', async () => /row-300/.test(await text(page, 0)));
+    await page.mouse.up({ button: 'middle' });
+    assert.ok(await page.locator('#autoscroll').isHidden()); console.log('ok 離すと終わる');
+
+    // 履歴もマウスの受け付けも無い画面では始まらず、矢印キーを送らない
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('alton'); await page.keyboard.press('Enter');
+    await until('別画面にする', async () => /ALT-ON/.test(await text(page, 0)));
+    await page.mouse.click(cx, cy, { button: 'middle' }); await page.mouse.move(cx, cy - 150); await sleep(500);
+    assert.ok(await page.locator('#autoscroll').isHidden());
+    assert.doesNotMatch(await text(page, 0), /\[[AB]/); console.log('ok 流せない画面では何も送らない');
+    await page.keyboard.type('altoff'); await page.keyboard.press('Enter');
+
     await page.keyboard.press('Enter');
     await page.keyboard.type('mouse'); await page.keyboard.press('Enter');
     await until('マウスを使う画面にする', async () => /MOUSE-ON/.test(await text(page, 0)));
@@ -157,6 +187,12 @@ const copyImage = (page) => page.evaluate(async () => {
     await page.locator('.pane').nth(0).locator('.term').click({ button: 'right' });
     await until('マウスを使う画面でも右クリックで貼り付く', async () => /mouse-paste/.test(await text(page, 0)));
     assert.doesNotMatch(await text(page, 0), /\[<2;/); console.log('ok 右クリックは端末の中へ送らない');
+    // マウスを使うプログラムには、中ボタンではなくホイールとして届く（64=上）
+    const mb = await page.locator('.pane').nth(0).locator('.term').boundingBox(), mx = mb.x + mb.width / 2, my = mb.y + mb.height / 2;
+    await page.mouse.click(mx, my, { button: 'middle' }); await page.mouse.move(mx, my - 80);
+    await until('マウスを使う画面ではホイールとして届く', async () => /\[<64;/.test(await text(page, 0)));
+    await page.keyboard.press('Escape');
+    assert.doesNotMatch(await text(page, 0), /\[<1;/); console.log('ok 中ボタンは端末の中へ送らない');
     await page.keyboard.press('Enter');
 
     await page.click('#settings'); await page.click('#add-host'); await page.fill('#h-name', 'サブPC'); await page.fill('#h-target', target); await page.click('#dlg-host button[type=submit]');
@@ -217,6 +253,17 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('見つからないコマンドの案内', async () => /見つかりません/.test(await page.locator('.pane').nth(3).locator('.over').innerText()));
     await page.locator('.pane').nth(3).locator('button', { hasText: '閉じる' }).click();
 
+    // 接続先で起動に失敗したら、理由が残り、Enter で閉じる（tmux ごと消えると理由が分からない）
+    await add(page, { place: target, dir: '~', agent: 'custom', command: 'no-such-cmd' });
+    await until('接続先でも見つからない理由が残る', async () => /コマンドが見つかりません[\s\S]*Enter キーを押すと閉じます/.test(await text(page, 3)));
+    await page.locator('.pane').nth(3).locator('.xterm').click(); await page.keyboard.press('Enter');
+    await until('Enter で接続先のセッションが終わる', async () => (await status(page, 3)) === 'stopped');
+    await page.locator('.pane').nth(3).locator('button', { hasText: '閉じる' }).click();
+    // DeepSeek はホームでは動かさない（個人の設定が送られるため）
+    await add(page, { agent: 'deepseek', dir: '' });
+    assert.match(await page.locator('#new-error').innerText(), /ホームフォルダでは動かせません/); console.log('ok DeepSeek はホームで動かさない');
+    await page.locator('input[value=claude] + span').click(); await page.keyboard.press('Escape');
+
     await page.click('#new'); await page.screenshot({ path: path.join(shots, '3-dialog.png') }); await page.keyboard.press('Escape');
     await sleep(400); await app.close();
     ({ app, page } = await open());
@@ -234,9 +281,9 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('確認してから終了する', async () => (await page.locator('.pane').count()) === 2);
 
     // 新しく作る: 置き場の下にフォルダができて、そこで動く
-    await add(page, { mode: 'new', name: 'tool-a', model: 'opus', effort: 'high' });
+    await add(page, { mode: 'new', name: 'tool-a', model: 'claude-opus-5-6', effort: 'high' });
     await until('新しく作ったフォルダで起動', async () => /ARGS:--session-id/.test(await text(page, 2)));
-    await until('モデルとエフォートを付けて起動', async () => /--model opus --effort high/.test((await text(page, 2)).replace(/\s+/g, ' ')));
+    await until('モデルとエフォートを付けて起動', async () => /--model claude-opus-5-6 --effort high/.test((await text(page, 2)).replace(/\s+/g, ' ')));
     assert.ok(fs.statSync(path.join(tmp, 'agent-work', 'tool-a')).isDirectory());
     assert.match(await page.locator('.pane').nth(2).locator('.where').innerText(), /agent-work.tool-a$/); console.log('ok 新規フォルダ');
 
@@ -244,8 +291,8 @@ const copyImage = (page) => page.evaluate(async () => {
     makeRepo(path.join(tmp, 'agent-work', 'repos', 'my-repo'), 'someone/my-repo');
     await page.click('#new');
     await page.locator('input[value=claude] + span').click();
-    assert.deepEqual([await page.inputValue('#f-model'), await page.inputValue('#f-effort')], ['opus', 'high']); // 前回の指定を覚えている
-    await page.fill('#f-model', ''); await page.selectOption('#f-effort', '');
+    assert.deepEqual([await page.inputValue('#f-model'), await page.inputValue('#f-effort')], ['claude-opus-5-6', 'high']); // 前回の指定を覚えている
+    await page.selectOption('#f-model', ''); await page.selectOption('#f-effort', '');
     await page.selectOption('#f-place', 'local');
     await page.locator('input[value=repo] + span').click();
     const options = page.locator('#repo-list [role=option]');
@@ -364,6 +411,24 @@ const copyImage = (page) => page.evaluate(async () => {
     fs.appendFileSync(log, JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'ok' }] } }) + '\n');
     await until('IssueDeck で答えると確認待ちが解ける', async () => (await status(page, 6)) !== 'waiting' && (await ip.locator('.card').count()) === 0, 20000);
 
+    // PRを出し終えたセッションは「レビュー中」、PRの無いものは「指示待ち」。返事が要るものだけが「あなたの番」に並ぶ
+    const prDir = path.join(tmp, 'pr-wt');
+    git('init', '-q', '-b', 'issue-248', prDir); git('-C', prDir, 'remote', 'add', 'origin', 'https://github.com/someone/sample.git');
+    const askDir = path.join(tmp, 'ask-wt');
+    git('init', '-q', '-b', 'issue-249', askDir); git('-C', askDir, 'remote', 'add', 'origin', 'https://github.com/someone/sample.git');
+    tm('new-session', '-d', '-s', 'sample-issue-248', '-c', prDir, 'echo done; sleep 600');
+    tm('new-session', '-d', '-s', 'sample-issue-249', '-c', askDir, 'echo done; sleep 600');
+    await refreshHosts(page);
+    const rest = (n) => page.locator(`#session-list button[data-tmux="sample-issue-${n}"]`);
+    await until('PRが開いていればレビュー中', async () => (await rest(248).getAttribute('data-s')) === 'review');
+    await until('PRが無ければ指示待ち', async () => (await rest(249).getAttribute('data-s')) === 'ask');
+    const todo = async () => (await page.locator('.todo .num').allInnerTexts()).join(' ');
+    assert.match(await todo(), /#249/); assert.doesNotMatch(await todo(), /#248/); console.log('ok 「あなたの番」には指示待ちだけ');
+    await page.screenshot({ path: path.join(shots, '7b-todo.png') });
+    for (const n of [248, 249]) tm('kill-session', '-t', `=sample-issue-${n}`);
+    await refreshHosts(page);
+    await until('終わると「あなたの番」から消える', async () => !/#249/.test(await todo()));
+
     // 端末のリンク: 接続先の tmux 越しでも行き先が届き、押すと画像を表示して保存できる
     const art = path.join(tmp, 'art'); fs.mkdirSync(art);
     fs.copyFileSync(path.join(__dirname, '..', 'assets', 'icon.png'), path.join(art, 'a.png'));
@@ -433,7 +498,7 @@ const copyImage = (page) => page.evaluate(async () => {
   } catch (e) { await page.screenshot({ path: path.join(shots, 'fail.png') }).catch(() => {}); console.error(e); process.exitCode = 1; }
   finally {
     await app.close().catch(() => {}); sshd.kill(); deckServer.close();
-    for (const s of tm('ls', '-F', '#{session_name}').trim().split('\n')) if (/^(sample-issue-24[567]|toban-custom-)/.test(s)) tm('kill-session', '-t', `=${s}`);
+    for (const s of tm('ls', '-F', '#{session_name}').trim().split('\n')) if (/^(sample-issue-24[5-9]|toban-custom-)/.test(s)) tm('kill-session', '-t', `=${s}`);
     fs.rmSync(issueLog, { recursive: true, force: true });
     for (const f of pastedFiles()) if (!pastedBefore.has(f)) fs.rmSync(path.join(pasted, f), { force: true });
     for (const d of [`${rhome}/agent-work/${remoteName}`, ...['', '-origin.git', '-worktrees'].map((x) => `${rhome}/apps/${remoteName}${x}`)]) fs.rmSync(d, { recursive: true, force: true });

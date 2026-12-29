@@ -1,13 +1,16 @@
 'use strict';
 // ペインの設定から、実際に起動するコマンドを組み立てる（副作用なし・単体テスト対象）
 const { agentTitle } = require('./classify');
+const { AGENTS } = require('./agents');
 const HOST_RE = /^(?!-)[A-Za-z0-9._-]+(@[A-Za-z0-9._:-]+)?$/;
 const TMUX_RE = /^[^:.\x00-\x1f'"]+$/;
 const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // ssh の非ログインシェルでは Homebrew 等に PATH が通らないため補う
 // 端末内のリンク（OSC 8）は、対応していると伝えないと tmux が落とす。-T の無い古い tmux には付けない
+// このコマンドを読むのは接続先のログインシェル（fish などもある）なので、判定は sh に任せる。
+// 引用符の中に ' と \ を書かない（シェルごとに解釈が違う）。末尾の "toban" は sh の $0 で、続く引数が tmux に渡る
 const TMUX_PATH = 'PATH=$PATH:/opt/homebrew/bin:/usr/local/bin';
-const TMUX = `${TMUX_PATH} tmux -u $(${TMUX_PATH} tmux -T hyperlinks -V >/dev/null 2>&1 && echo -Thyperlinks)`;
+const TMUX = `sh -c '${TMUX_PATH}; tmux -T hyperlinks -V >/dev/null 2>&1 && exec tmux -u -Thyperlinks "$@"; exec tmux -u "$@"' toban`;
 
 const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
@@ -23,34 +26,86 @@ function remoteDir(dir) {
 // モデル名は "opus[1m]" のような角かっこを含むことがあり、sh に展開されないよう引用符で囲む（cmd.exe でも通る）
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/@-]*(\[[A-Za-z0-9]+\])?$/;
 const EFFORT_RE = /^[a-z]+$/;
+function modelOf(p) {
+  const model = AGENTS[p.agent]?.retired?.includes(p.model) ? '' : p.model || ''; // 前の版で選んだ、今は通じない名前は使わない
+  if (model && !MODEL_RE.test(model)) throw new Error(`モデル名に使えない文字があります: ${model}`);
+  return model;
+}
 function agentOptions(p) {
+  const a = AGENTS[p.agent], model = modelOf(p);
   let out = '';
-  if (p.model) {
-    if (!MODEL_RE.test(p.model)) throw new Error(`モデル名に使えない文字があります: ${p.model}`);
-    out += ` --model ${p.model.includes('[') ? `"${p.model}"` : p.model}`;
-  }
-  if (p.effort && p.agent !== 'gemini') {
+  if (model && !a.api) out += ` --model ${model.includes('[') ? `"${model}"` : model}`; // api のある種類は環境変数で渡す
+  if (p.effort && a.effort) {
     if (!EFFORT_RE.test(p.effort)) throw new Error(`エフォートの指定が正しくありません: ${p.effort}`);
-    out += p.agent === 'codex' ? ` -c model_reasoning_effort=${p.effort}` : ` --effort ${p.effort}`;
+    out += a.effort(p.effort);
   }
   return out;
 }
 
 function agentCommand(p, { resume = false } = {}) {
-  const id = UUID_RE.test(p.sessionId || '') ? p.sessionId : null;
-  switch (p.agent) {
-    case 'claude':
-      return `claude${id ? ` ${resume ? '--resume' : '--session-id'} ${id}` : ''}${agentOptions(p)}`;
-    case 'codex': return `codex${resume ? ' resume' : ''}${agentOptions(p)}`;
-    case 'gemini': return `gemini${resume ? ' --resume latest' : ''}${agentOptions(p)}`;
-    case 'custom': {
-      const c = (p.command || '').trim();
-      if (!c || /[\r\n]/.test(c)) throw new Error('実行するコマンドを1行で入力してください。');
-      return c;
-    }
-    case 'shell': return null;
-    default: throw new Error(`不明なエージェントです: ${p.agent}`);
-  }
+  const a = Object.hasOwn(AGENTS, p.agent || '') ? AGENTS[p.agent] : null;
+  if (!a) throw new Error(`不明なエージェントです: ${p.agent}`);
+  if (a.run) return a.run({ id: UUID_RE.test(p.sessionId || '') ? p.sessionId : null, resume }) + agentOptions(p);
+  if (p.agent === 'shell') return null;
+  const c = (p.command || '').trim();
+  if (!c || /[\r\n]/.test(c)) throw new Error('実行するコマンドを1行で入力してください。');
+  return c;
+}
+
+/* ---------- 別の会社のモデルにつなぐ Claude Code ---------- */
+// 個人の Claude の認証情報や設定を相手に送らないよう、認証の変数は外し、設定フォルダも分ける。
+// ホームで動かすと ~/.claude が「作業フォルダの設定」として読まれて送られるので、ホームでの起動は断る
+const API_UNSET = ['ANTHROPIC_API_KEY', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'];
+const apiError = {
+  key: (a) => `環境変数 ${a.api.key} がありません。${a.name} の APIキーを設定してください。`,
+  home: (a) => `${a.name} はホームフォルダでは動かせません（個人の Claude の設定が ${a.name} に送られるため）。別のフォルダを選んでください。`,
+};
+function apiVars(p) {
+  const { url, model, small, window } = AGENTS[p.agent].api;
+  const main = `${modelOf(p) || model}[1m]`; // [1m] は、Claude Code に100万トークンまで使えることを伝える印
+  return {
+    ANTHROPIC_BASE_URL: url, ANTHROPIC_MODEL: main, ANTHROPIC_DEFAULT_OPUS_MODEL: main, ANTHROPIC_DEFAULT_SONNET_MODEL: main,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: small, CLAUDE_CODE_SUBAGENT_MODEL: small, CLAUDE_CODE_EFFORT_LEVEL: 'max', CLAUDE_CODE_AUTO_COMPACT_WINDOW: window,
+  };
+}
+// このPC用。起動するプロセスの環境変数を返す。cwd と home は実際のパス（リンクを解決したもの）
+function localEnv(p, env, { cwd, home }, pathMod = require('node:path')) {
+  const a = AGENTS[p.agent];
+  if (!a?.api) return env;
+  if (pathMod.relative(home, cwd) === '') throw new Error(apiError.home(a));
+  if (!env[a.api.key]) throw new Error(`${apiError.key(a)}設定したら、アプリを開き直してください。`);
+  // Windows の変数名は大文字と小文字を区別しない
+  const kept = Object.entries(env).filter(([k]) => !API_UNSET.includes(k.toUpperCase()));
+  return { ...Object.fromEntries(kept), ...apiVars(p), ANTHROPIC_AUTH_TOKEN: env[a.api.key], CLAUDE_CONFIG_DIR: pathMod.join(home, a.configDir) };
+}
+// 接続先用の同じ準備。sh で実行する。' と \ は書かない（REMOTE_RUN と同じ理由）
+function apiScript(p, cmd) {
+  const a = AGENTS[p.agent];
+  return [
+    `if [ "$(pwd -P)" = "$(cd && pwd -P)" ]; then echo "${apiError.home(a)}"; exit 1; fi`,
+    `if [ -z "$${a.api.key}" ]; then echo "${apiError.key(a)}"; exit 1; fi`,
+    `unset ${API_UNSET.join(' ')}`,
+    `export ${Object.entries(apiVars(p)).map(([k, v]) => `${k}="${v}"`).join(' ')} ANTHROPIC_AUTH_TOKEN="$${a.api.key}" CLAUDE_CONFIG_DIR="$HOME/${a.configDir}"`,
+    `exec ${cmd}`,
+  ].join('; ');
+}
+
+// 接続先でエージェントを起動する。失敗してすぐ終わると tmux ごと画面が消えて理由が分からないので、その場合だけ表示を残す。
+// claude 等は ~/.local/bin にあり、対話ログインシェルでないと見つからないことがある。環境変数もそこで読まれる。
+// set -m は、終わったシェルから端末の操作を取り戻すため（無いと Enter を読めない）。代わりに Ctrl+Z で止まるようになるので、すぐ続きに戻す（145〜150 は止められた印）。
+// fish なども読むのは引用符の中の1段だけにし、判定は sh で行う。引数: ログインシェルに渡すコマンド、見つからないときの案内、その中で動かす sh の手順
+const REMOTE_RUN = [
+  'export TOBAN_RUN="$3"; t=$(date +%s); [ -t 0 ] && set -m; "$SHELL" -lic "$1"; c=$?',
+  'while [ $c -ge 145 ] && [ $c -le 150 ]; do fg >/dev/null 2>&1; c=$?; done',
+  '[ $c = 0 ] && exit 0',
+  '[ $c = 127 ] || { [ $c -lt 128 ] && [ $(($(date +%s) - t)) -lt 10 ]; } || exit $c',
+  'echo; if [ $c = 127 ]; then echo "$2"; else echo "起動してすぐに終了しました（コード ${c}）。上の表示を確認してください。"; fi',
+  'printf "%s" "Enter キーを押すと閉じます。"; read -r x; exit $c',
+].join('; ');
+function remoteRun(p, cmd) {
+  const a = AGENTS[p.agent];
+  const args = [a.api ? 'exec sh -c "$TOBAN_RUN"' : cmd, `コマンドが見つかりません。${a.help || 'コマンドの名前と、接続先に入っているかを確認してください。'}`, a.api ? apiScript(p, cmd) : ''];
+  return `exec sh -c ${[REMOTE_RUN, 'toban', ...args].map(sq).join(' ')}`;
 }
 
 function sshArgs(host) {
@@ -151,8 +206,7 @@ function buildLaunch(p, { platform = process.platform, resume = false } = {}) {
     } else {
       const cmd = agentCommand(p);
       remote = `${TMUX} new-session -A -s ${sq(p.tmux)} -c ${remoteDir(p.dir)}`;
-      // claude 等は ~/.local/bin にあり、対話ログインシェルでないと見つからないことがある
-      if (cmd) remote += ' ' + sq(`exec $SHELL -lic ${sq(cmd)}`);
+      if (cmd) remote += ' ' + sq(remoteRun(p, cmd));
       const prep = remotePrep(p);
       if (prep) remote = `${prep} && ${remote}`;
     }
@@ -188,6 +242,8 @@ function parseRepos(out) {
   return list;
 }
 
+const TRANSCRIPT_BYTES = 512 * 1024;
+
 // 接続先の tmux セッション一覧と、それぞれの画面末尾を1回の ssh で取る。標準入力で sh に渡す。
 // IssueDeck のリモートセッション（"<repo>-remote-…"）は名前を指定して起こすので要約が付かない。
 // 代わりに会話ログから、最初の指示を含むはずの発話の行を渡す
@@ -201,6 +257,7 @@ case $m in *'no server running'*|*'no sessions'*|*'(No such file or directory)'*
 fi
 [ -n "$s" ] && printf '%s\\n' "$s" | while IFS= read -r l; do
 printf '@@S|%s\\n' "$l"
+printf '@@D|%s\\n' "$(tmux -u display-message -p -t "=\${l%%|*}:" '#{pane_dead}:#{pane_dead_status}' </dev/null 2>/dev/null)"
 p=\${l#*|}; p=\${p#*|}; printf '@@O|%s\\n' "$(git -C "$p" config --get remote.origin.url 2>/dev/null)"
 printf '@@T|%s\\n' "$(tmux -u display-message -p -t "=\${l%%|*}:" '#{pane_title}' </dev/null 2>/dev/null)"
 case \${l%%|*} in *-remote-*)
@@ -208,6 +265,21 @@ d=$(printf '%s' "$p" | sed 's/[^A-Za-z0-9]/-/g')
 f=$(ls -t "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/"$d"/*.jsonl 2>/dev/null | head -n 1)
 [ -n "$f" ] && grep -F '"type":"user"' "$f" | grep -v '"tool_use_id"' | head -n 5 | cut -c1-65536 | sed 's/^/@@P|/' ;;
 esac
+# Claude Code が使っているモデル。セッション名から会話を引き、本体の最後の応答を読む
+c=\${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+f=
+r=$(ls -t "$c"/sessions/*.json 2>/dev/null | while IFS= read -r x; do grep -qF -- "\\"tmux\\":\\"\${l%%|*}:" "$x" && { printf %s "$x"; break; }; done)
+if [ -n "$r" ]; then
+i=$(sed -n 's/.*"sessionId":"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$r")
+f=$(ls -t "$c"/projects/*/"$i".jsonl 2>/dev/null | head -n 1)
+[ -n "$i" ] && [ -n "$f" ] && printf '@@M|%s\\n' "$(tail -c ${TRANSCRIPT_BYTES} "$f" | LC_ALL=C grep -a -v '"isSidechain":true' | LC_ALL=C sed -n 's/.*"message":{"model":"\\([^"<]*\\)".*/\\1/p' | tail -n 1)"
+fi
+# 計画・質問に答えていないか。IssueDeck のセッションは返事を待つあいだ画面に選択肢が出ないので、会話ログで知る
+[ -n "$f" ] || case \${l%%|*} in *-issue-*) f=$(ls -t "$c"/projects/"$(printf '%s' "$p" | sed 's/[^A-Za-z0-9]/-/g')"/*.jsonl 2>/dev/null | head -n 1) ;; esac
+if [ -n "$f" ]; then
+i=$(tail -c ${TRANSCRIPT_BYTES} "$f" | LC_ALL=C grep -a -o '"type":"tool_use","id":"[^"]*","name":"\\(ExitPlanMode\\|AskUserQuestion\\)"' | tail -n 1 | cut -d '"' -f 8)
+[ -n "$i" ] && ! tail -c ${TRANSCRIPT_BYTES} "$f" | LC_ALL=C grep -a -qF "\\"tool_use_id\\":\\"$i\\"" && echo '@@W|'
+fi
 tmux -u capture-pane -p -t "=\${l%%|*}:" </dev/null 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15
 done
 echo '@@END'
@@ -239,6 +311,9 @@ function githubRepo(originUrl) {
   return (m && repoOf(m[1])) || null;
 }
 
+// issue-deck が自動で動かすレビューの tmux 名。失敗したものは、原因を読めるように画面が残る
+const REVIEW_RE = /-(?:(?:plan|code)-review-\d+|(?:release-review|release-verify|codex-pr-review)-\d+-[0-9a-f]{12}|release-fix-\d+-[\w-]{1,8})$/;
+
 function parseSessions(out) {
   if (out.includes('@@NOTMUX')) throw new Error('接続先に tmux が入っていません。');
   const failed = out.match(/^@@ERR\|(.*)$/m);
@@ -250,6 +325,10 @@ function parseSessions(out) {
     if (line.startsWith('@@S|')) {
       const [name, activity, ...path] = line.slice(4).split('|');
       list.push({ name, activity: Number(activity) || 0, path: path.join('|'), tail: [] });
+    } else if (line.startsWith('@@D|') && list.length && !list[list.length - 1].tail.length) {
+      // "終了済みか:終了コード"。シグナルで止まると終了コードは空になる
+      const s = list[list.length - 1], [dead, code] = line.slice(4).split(':');
+      if (dead === '1' && code !== '0' && REVIEW_RE.test(s.name)) s.failed = true;
     } else if (line.startsWith('@@O|') && list.length) {
       const s = list[list.length - 1];
       const repo = githubRepo(line.slice(4)), issue = issueOf(s.name, line.slice(4));
@@ -258,6 +337,10 @@ function parseSessions(out) {
     } else if (line.startsWith('@@T|') && list.length && !list[list.length - 1].tail.length) {
       const s = list[list.length - 1], topic = agentTitle(line.slice(4), s.name);
       if (topic) s.topic = topic;
+    } else if (line.startsWith('@@M|') && list.length && !list[list.length - 1].tail.length) {
+      if (line.length > 4) list[list.length - 1].model = line.slice(4);
+    } else if (line === '@@W|' && list.length && !list[list.length - 1].tail.length) {
+      if (list[list.length - 1].issue) list[list.length - 1].waits = true;
     } else if (line.startsWith('@@P|') && list.length && !list[list.length - 1].tail.length) {
       const s = list[list.length - 1], topic = s.topic || promptTitle(line.slice(4));
       if (topic) s.topic = topic;
@@ -281,6 +364,58 @@ function issueTitleScript({ repo, number } = {}) {
   const r = repoOf(repo);
   if (!r || r !== repo || !Number.isInteger(number) || number < 1) throw new Error('Issue の指定が正しくありません。');
   return `PATH=$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin\ngh api ${sq(`repos/${r}/issues/${number}`)} --jq .title </dev/null\n`;
+}
+
+/* ---------- 作業ブランチのPR ---------- */
+// 常設のブランチは、公開用のPRを拾ってしまうので調べない（既定のブランチも除く）
+const FIXED_BRANCHES = ['main', 'master', 'develop'];
+const PR_JQ = '.[] | [.number, .state, (.merged_at != null), .head.sha] | @tsv';
+const prArgs = (repo, branch) => ['api', '-X', 'GET', `repos/${repo}/pulls`, '-f', 'state=all', '-f', `head=${repo.split('/')[0]}:${branch}`, '-f', 'per_page=20', '--jq', PR_JQ];
+// rows は新しい順。開いているPRを優先し、無ければマージ済みのもの。
+// マージのあとに手元で進んだ（ahead）なら、そのPRはもう今の作業を表さない
+function choosePr(rows) {
+  const open = rows.find((r) => r.state === 'open'), hit = open || rows.find((r) => r.merged && !r.ahead);
+  return hit ? { number: hit.number, state: open ? 'open' : 'merged' } : null;
+}
+function parsePrRow(line) {
+  const [number, state, merged, sha] = line.split('\t');
+  return /^\d+$/.test(number) && sha ? { number: Number(number), state, merged: merged === 'true', sha } : null;
+}
+// 接続先の作業フォルダ（items: [{ dir, repo }]）のPRをまとめて調べる（標準入力で sh に渡す）。
+// 調べ終えたものだけ @@E を出す。gh の失敗は「PRなし」と区別し、画面側は前の結果を残す
+function prScript(items) {
+  const calls = items.map(({ dir, repo }, i) => {
+    if (repoOf(repo) !== repo || !dir || /[\x00-\x1f]/.test(dir)) throw new Error('PR を調べるフォルダの指定が正しくありません。');
+    return `( pr ${i} ${remoteDir(dir)} ${sq(repo)} )`;
+  });
+  return `PATH=$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin
+pr() {
+cd "$2" 2>/dev/null && b=$(git symbolic-ref -q --short HEAD 2>/dev/null) || { echo "@@E|$1"; return; }
+case $b in ${FIXED_BRANCHES.join('|')}) echo "@@E|$1"; return ;; esac
+[ "origin/$b" = "$(git rev-parse --abbrev-ref origin/HEAD 2>/dev/null)" ] && { echo "@@E|$1"; return; }
+o=$(gh api -X GET "repos/$3/pulls" -f state=all -f "head=\${3%%/*}:$b" -f per_page=20 --jq ${sq(PR_JQ)} </dev/null 2>/dev/null) || return
+printf '%s\\n' "$o" | while IFS= read -r l; do
+[ -n "$l" ] || continue
+h=\${l##*[!0-9a-f]}; a=
+git cat-file -e "$h^{commit}" 2>/dev/null && ! git merge-base --is-ancestor HEAD "$h" 2>/dev/null && a=ahead
+printf '@@R|%s|%s|%s\\n' "$1" "$a" "$l"
+done
+echo "@@E|$1"
+}
+${calls.join('\n')}
+exit 0
+`;
+}
+// 結果は items と同じ並び。ok でないものは調べられなかった
+function parsePrs(out, count) {
+  const list = Array.from({ length: count }, () => ({ ok: false, rows: [] }));
+  for (const line of String(out || '').split(/\r?\n/)) {
+    const m = line.match(/^@@([RE])\|(\d+)(?:\|(ahead)?\|(.*))?$/), at = m && list[Number(m[2])];
+    if (!at) continue;
+    if (m[1] === 'E') at.ok = true;
+    else { const r = parsePrRow(m[4] || ''); if (r) at.rows.push({ ...r, ahead: !!m[3] }); }
+  }
+  return list.map(({ ok, rows }) => (ok ? { ok, pr: choosePr(rows) } : { ok }));
 }
 
 // 原因の行（設定ファイルの行番号など）は最終行より前に出るので、末尾の数行をまとめて見せる
@@ -320,11 +455,22 @@ function pendingFromTranscript(text) {
   return { kind: 'tool', tool: String(t.name || ''), detail: detail.slice(0, 2000) };
 }
 
+// 会話ログの末尾から、最後に応答したモデルを返す（サブエージェントの応答と、CLI が自分で作った行は除く）
+function transcriptModel(text) {
+  const lines = String(text || '').split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let o; try { o = JSON.parse(lines[i]); } catch { continue; }
+    const m = o?.type === 'assistant' && !o.isSidechain && o.message?.model;
+    if (typeof m === 'string' && m && !m.startsWith('<')) return m;
+  }
+  return '';
+}
+
 // 接続先で、会話ログの末尾を出す（標準入力で sh に渡す）。
 // セッションIDが分かればそのファイル、分からなければ（IssueDeck が起こしたセッション）作業フォルダの最新のもの。
 // Claude Code はフォルダごとの置き場の名前を、パスの英数字以外を "-" に置き換えて作る
-function transcriptScript({ sessionId, dir } = {}) {
-  const root = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects';
+function transcriptScript({ sessionId, dir, configDir } = {}) {
+  const root = configDir ? `"$HOME/${configDir}"/projects` : '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects';
   let find;
   if (sessionId) {
     if (!UUID_RE.test(sessionId)) throw new Error('セッションIDが正しくありません。');
@@ -335,7 +481,6 @@ function transcriptScript({ sessionId, dir } = {}) {
   }
   return `${find}\n[ -n "$f" ] && tail -c ${TRANSCRIPT_BYTES} "$f"\nexit 0\n`;
 }
-const TRANSCRIPT_BYTES = 512 * 1024;
 
 /* ---------- 貼り付けた画像・ファイルの保存 ---------- */
 // このアプリが作ったファイルだけを消せるよう、名前は必ず PASTE_PREFIX で始める。
@@ -386,4 +531,4 @@ function remoteReadCommand(path, { tmux, dir } = {}) {
   return `${script}\n`;
 }
 
-module.exports = { limiter, remoteReadCommand, FILE_MAX_BYTES, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+module.exports = { FIXED_BRANCHES, prArgs, parsePrRow, choosePr, prScript, parsePrs, localEnv, transcriptModel, limiter, remoteReadCommand, FILE_MAX_BYTES, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

@@ -1,11 +1,18 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert');
-const { execFileSync } = require('node:child_process');
-const { parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, endSessionScript, issueTitleScript, limiter, remoteReadCommand } = require('../src/spec');
+const { execFileSync, spawnSync } = require('node:child_process');
+const { localEnv, parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, choosePr, prScript, parsePrs, endSessionScript, issueTitleScript, limiter, remoteReadCommand, transcriptModel } = require('../src/spec');
 const { fileTarget, findPaths, imageType } = require('../src/links');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
-const { classify, choices, confirmText, agentTitle } = require('../src/classify');
+const { turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
+
+// 起動コマンドは sh -c の中で tmux を呼ぶので、偽物はシェル関数ではなく実行ファイルにする
+function withFakeTmux(body, fn) {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-bin-'));
+  fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  try { return fn(`${bin}:${process.env.PATH}`); } finally { fs.rmSync(bin, { recursive: true, force: true }); }
+}
 
 test('Windowsでは cmd.exe 経由で起動し、再開時は同じ会話を開く', () => {
   const p = { agent: 'claude', place: 'local', sessionId: id };
@@ -19,7 +26,10 @@ test('モデルとエフォートの指定を、種類ごとのオプション�
   assert.equal(cmd(claude, { resume: true }), `claude --resume ${id} --model opus --effort high`);
   assert.equal(cmd({ agent: 'codex', model: 'gpt-x', effort: 'low' }), 'codex --model gpt-x -c model_reasoning_effort=low');
   assert.equal(cmd({ agent: 'codex', effort: 'low' }, { resume: true }), 'codex resume -c model_reasoning_effort=low');
-  assert.equal(cmd({ agent: 'gemini', model: 'pro', effort: 'low' }), 'gemini --model pro');
+  assert.equal(cmd({ agent: 'gemini', model: 'gemini-4-neon-high', effort: 'low' }), 'agy --model gemini-4-neon-high');
+  assert.equal(cmd({ agent: 'gemini', model: 'pro' }, { resume: true }), 'agy --continue'); // 前の版で選んだ名前は使わない
+  assert.equal(cmd({ agent: 'deepseek', sessionId: id, model: 'deepseek-v4-pro' }), `claude --session-id ${id}`); // モデルは環境変数で渡す
+  assert.throws(() => cmd({ agent: 'toString' }), /不明なエージェント/);
   assert.equal(cmd({ agent: 'claude', model: 'opus[1m]' }), 'claude --model "opus[1m]"');
   for (const model of ['a b', 'a;ls', '$(ls)', 'a&b', '"x', '-x', 'a\nb', '%PATH%']) assert.throws(() => cmd({ agent: 'claude', model }), /モデル名/);
   assert.throws(() => cmd({ agent: 'claude', effort: 'low;ls' }), /エフォート/);
@@ -36,12 +46,77 @@ test('一覧の取得は、サーバーが無ければ0件、ほかの失敗は�
   assert.throws(() => parseSessions(run('error connecting to /tmp/tmux-1000/default (Permission denied)')), /Permission denied/);
 });
 
-test('SSH先のコマンドは引用符が入れ子でも sh として正しい', () => {
+test('SSH先のコマンドは引用符が入れ子でも sh として正しい', { skip: process.platform === 'win32' }, () => {
   const p = { agent: 'custom', command: `echo 'a b' "$X"`, place: 'ssh', host: 'u@h', tmux: `x y`, dir: `~/it's here` };
   const cmd = buildLaunch(p, { platform: 'win32' }).args.at(-1);
-  const out = execFileSync('sh', ['-c', `tmux() { printf '%s\\n' "$@"; }\n${cmd.replace(/^PATH=\S+ /, '')}`], { env: { HOME: '/H', PATH: process.env.PATH } }).toString().split('\n');
+  const out = withFakeTmux(`printf '%s\\n' "$@"`, (PATH) => execFileSync('sh', ['-c', cmd], { env: { HOME: '/H', PATH } }).toString().split('\n'));
   assert.deepEqual(out.slice(0, 8), ['-u', '-Thyperlinks', 'new-session', '-A', '-s', 'x y', '-c', `/H/it's here`]);
-  assert.equal(out[8], `exec $SHELL -lic 'echo '\\''a b'\\'' "$X"'`);
+  // tmux が受け取るのは1つのコマンド。それを動かすと、入力したとおりに実行される
+  assert.equal(out[8].startsWith('exec sh -c '), true);
+  // 対話シェルは、端末を持つ裏のプロセスから起こすと止まったまま戻らないので、端末から切り離し（detached）、個人の設定も読ませない
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-home-'));
+  try {
+    fs.writeFileSync(path.join(home, '.hushlogin'), '');
+    assert.equal(execFileSync('sh', ['-c', out[8]], { env: { ...process.env, HOME: home, SHELL: '/bin/bash', X: 'x  y' }, stdio: ['ignore', 'pipe', 'ignore'], detached: true }).toString(), 'a b x  y\n');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+// 接続先で tmux が動かすコマンドを、偽のコマンドと空のホームで実際に動かす
+function runRemote(p, { files = {}, env = {}, cwd = 'work' } = {}) {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'toban-home-')));
+  try {
+    fs.mkdirSync(path.join(home, 'bin')); fs.mkdirSync(path.join(home, 'work'));
+    for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(home, 'bin', name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(home, '.hushlogin'), ''); // Ubuntu の案内文を出さない
+    // 環境変数は、接続先のログインシェルの設定で読まれる
+    fs.writeFileSync(path.join(home, '.bash_profile'), `export PATH="${home}/bin:/usr/bin:/bin"\n${Object.entries(env).map(([k, v]) => `export ${k}='${v}'`).join('\n')}\n`);
+    const cmd = buildLaunch({ place: 'ssh', host: 'u@h', tmux: 't', dir: '~/work', sessionId: id, ...p }).args.at(-1);
+    const shell = withFakeTmux(`for a in "$@"; do :; done; printf %s "$a"`, (PATH) => execFileSync('sh', ['-c', cmd], { env: { HOME: home, PATH } }).toString());
+    const r = spawnSync('sh', ['-c', shell], { cwd: path.join(home, cwd), env: { HOME: home, SHELL: '/bin/bash', PATH: '/usr/bin:/bin' }, input: '\n', detached: true }); // detached の理由は上の引用符のテストと同じ
+    return { code: r.status, out: r.stdout.toString().replaceAll(home, '~') };
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+}
+test('接続先で起動に失敗したら、理由を残して Enter を待つ', { skip: process.platform === 'win32' }, () => {
+  const missing = runRemote({ agent: 'gemini' });
+  assert.equal(missing.code, 127);
+  assert.match(missing.out, /コマンドが見つかりません。Gemini は Antigravity CLI（agy）で動かします。.*\nEnter キーを押すと閉じます。/);
+  const failed = runRemote({ agent: 'gemini' }, { files: { agy: 'echo boom; exit 3' } });
+  assert.equal(failed.code, 3);
+  assert.match(failed.out, /boom\n\n起動してすぐに終了しました（コード 3）。/);
+  assert.deepEqual(runRemote({ agent: 'gemini', model: 'gemini-4-neon-low' }, { files: { agy: 'echo "$*"' } }), { code: 0, out: '--model gemini-4-neon-low\n' });
+});
+test('接続先の DeepSeek は、個人の認証情報を渡さず専用の設定で動かす', { skip: process.platform === 'win32' }, () => {
+  const p = { agent: 'deepseek', model: 'deepseek-v4-pro' }, files = { claude: 'echo "$*"; env' };
+  const env = { DEEPSEEK_API_KEY: 'ds-key', ANTHROPIC_API_KEY: 'personal', CLAUDE_CODE_OAUTH_TOKEN: 'personal', ANTHROPIC_BASE_URL: 'https://personal.example' };
+  const { code, out } = runRemote(p, { files, env });
+  assert.equal(code, 0);
+  for (const l of [`--session-id ${id}`, 'ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic', 'ANTHROPIC_AUTH_TOKEN=ds-key', 'ANTHROPIC_MODEL=deepseek-v4-pro[1m]', 'CLAUDE_CONFIG_DIR=~/.claude-deepseek']) assert.ok(out.split('\n').includes(l), l);
+  assert.doesNotMatch(out, /personal/);
+  assert.match(runRemote(p, { files }).out, /^環境変数 DEEPSEEK_API_KEY がありません/);
+  assert.match(runRemote(p, { files, env, cwd: '.' }).out, /^DeepSeek はホームフォルダでは動かせません/);
+  assert.match(runRemote(p, { env }).out, /コマンドが見つかりません。DeepSeek は Claude Code を使って/);
+});
+test('このPCの DeepSeek も同じ条件で動かす', () => {
+  const env = { DEEPSEEK_API_KEY: 'ds-key', Anthropic_Api_Key: 'personal', Path: 'x' }, at = { cwd: '/h/work', home: '/h' };
+  const got = localEnv({ agent: 'deepseek' }, env, at, path.posix);
+  assert.equal(got.Path, 'x'); assert.equal(got.ANTHROPIC_AUTH_TOKEN, 'ds-key'); assert.equal(got.ANTHROPIC_MODEL, 'deepseek-flash[1m]'); assert.equal(got.CLAUDE_CONFIG_DIR, '/h/.claude-deepseek');
+  assert.ok(!Object.values(got).includes('personal'));
+  assert.throws(() => localEnv({ agent: 'deepseek' }, env, { cwd: 'C:\\Users\\ME', home: 'c:\\users\\me' }, path.win32), /ホームフォルダ/);
+  assert.throws(() => localEnv({ agent: 'deepseek' }, {}, at, path.posix), /DEEPSEEK_API_KEY/);
+  assert.equal(localEnv({ agent: 'claude' }, env, at), env);
+  assert.match(transcriptScript({ sessionId: id, configDir: '.claude-deepseek' }), /"\$HOME\/\.claude-deepseek"\/projects/);
+});
+test('接続先のログインシェルが fish でも読めるように、tmux の判定は sh に任せる', () => {
+  const p = { place: 'ssh', host: 'u@h', tmux: 't', agent: 'shell', dir: '~' };
+  for (const cmd of [buildLaunch(p), buildLaunch({ ...p, seen: true })].map((l) => l.args.at(-1))) {
+    assert.match(cmd, /^sh -c '[^'\\]*' toban (new|attach)-session /);
+    assert.doesNotMatch(cmd.replace(/'[^']*'/, ''), /\$\(|&&/);
+  }
+});
+test('-T の無い古い tmux には、付けずにつなぐ', { skip: process.platform === 'win32' }, () => {
+  const cmd = buildLaunch({ place: 'ssh', host: 'u@h', tmux: 't', seen: true }).args.at(-1);
+  const out = withFakeTmux(`[ "$1" = -T ] && exit 1; echo "$*"`, (PATH) => execFileSync('sh', ['-c', cmd], { env: { PATH } }).toString());
+  assert.equal(out, '-u attach-session -t =t\n');
 });
 test('ssh のオプションに化ける接続先や不正な名前は拒否する', () => {
   for (const host of ['-oProxyCommand=x', 'a b', '', 'u@h;ls']) assert.throws(() => buildLaunch({ agent: 'shell', place: 'ssh', host, tmux: 'a' }));
@@ -50,6 +125,16 @@ test('ssh のオプションに化ける接続先や不正な名前は拒否す�
 test('一覧の解析', () => {
   assert.deepEqual(parseSessions('@@S|a|10|/p|q\nx\n@@S|b|11|/z\n@@END\n').map((s) => [s.name, s.path, s.tail.length]), [['a', '/p|q', 1], ['b', '/z', 0]]);
   assert.throws(() => parseSessions('@@S|a|1|/p\n'));
+});
+test('失敗して残ったレビューだけに印を付ける', () => {
+  const row = (name, dead) => `@@S|${name}|1|/z\n@@D|${dead}\n画面\n`;
+  const failed = (name, dead) => !!parseSessions(`${row(name, dead)}@@END\n`)[0].failed;
+  for (const n of ['a-plan-review-26', 'a-code-review-3', 'a-release-review-5-0123456789ab', 'a-release-verify-5-0123456789ab', 'a-codex-pr-review-5-0123456789ab', 'a-release-fix-5-ab12cd34']) assert.equal(failed(n, '1:1'), true, n);
+  assert.equal(failed('a-plan-review-26', '1:'), true);
+  assert.equal(failed('a-plan-review-26', '1:0'), false);
+  assert.equal(failed('a-plan-review-26', '0:'), false);
+  assert.equal(failed('a-issue-26', '1:1'), false);
+  assert.deepEqual(parseSessions(`${row('a-plan-review-1', '1:1')}@@END\n`)[0].tail, ['画面']);
 });
 test('状態の判定', () => {
   assert.equal(classify('Do you want to proceed?\n❯ 1. Yes\n  2. No'), 'waiting');
@@ -80,10 +165,10 @@ test('このPCの準備: 新規はフォルダを作り、リポジトリは本�
   assert.throws(() => localPrep({ prep: 'worktree', repo: 'bad', dir: '/w/b-worktrees/t' }, path.posix));
   assert.deepEqual(localPrep({ dir: '/w' }), []);
 });
-test('SSH先の準備: tmux の前に sh で実行され、作業用コピーが既にあれば何もしない', () => {
+test('SSH先の準備: tmux の前に sh で実行され、作業用コピーが既にあれば何もしない', { skip: process.platform === 'win32' }, () => {
   const run = (p, extra = '', home = '/nonexistent-home') => {
     const cmd = buildLaunch({ agent: 'shell', place: 'ssh', host: 'u@h', tmux: 't', ...p }, { platform: 'win32' }).args.at(-1);
-    return execFileSync('sh', ['-c', `cd /tmp; git() { case "$3" in config) echo https://github.com/a/b.git;; *) echo "git $*";; esac; }; tmux() { echo "tmux $*"; }; ${extra}\n${cmd}`], { env: { HOME: home, PATH: process.env.PATH } }).toString();
+    return withFakeTmux('echo "tmux $*"', (PATH) => execFileSync('sh', ['-c', `cd /tmp; git() { case "$3" in config) echo https://github.com/a/b.git;; *) echo "git $*";; esac; }; ${extra}\n${cmd}`], { env: { HOME: home, PATH } }).toString());
   };
   const out = run({ prep: 'worktree', repo: 'a/b', dir: '~/apps/b-worktrees/toban-1' });
   assert.equal(out, ['リポジトリを準備しています…', 'git clone https://github.com/a/b.git /nonexistent-home/apps/b',
@@ -304,6 +389,15 @@ test('画面の文字から画像のパスを拾う（URL の一部と画像以�
   assert.equal(imageType('A.PNG'), 'image/png');
   assert.equal(imageType('a.zip'), '');
 });
+test('中ボタンの自動スクロール: 印の近くは止まり、離すほど速く、上限がある', () => {
+  const { scrollSpeed } = require('../src/autoscroll');
+  assert.equal(scrollSpeed(0), 0);
+  assert.equal(scrollSpeed(-12), 0);
+  assert.ok(scrollSpeed(40) > 0 && scrollSpeed(-40) === -scrollSpeed(40));
+  assert.ok(scrollSpeed(200) > scrollSpeed(100) * 2);
+  assert.equal(scrollSpeed(5000), 4000);
+});
+
 test('接続先のファイルは、絶対パスと中身を出し、無い・大きすぎるは終了コードで分ける', { skip: process.platform === 'win32' }, () => {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-'));
   const run = (p) => execFileSync('sh', ['-s'], { input: remoteReadCommand(p), env: { HOME: h, PATH: process.env.PATH }, stdio: 'pipe' }).toString();
@@ -322,5 +416,98 @@ test('接続先のファイルは、絶対パスと中身を出し、無い・�
     assert.equal(rel(undefined, 'false'), `${h}/sub/r.txt\nsub\n`);
     assert.match(remoteReadCommand('./r.txt', { tmux: 'a', dir: '~' }), /pane_current_path/);
     assert.throws(() => remoteReadCommand('relative'));
+  } finally { fs.rmSync(h, { recursive: true, force: true }); }
+});
+
+test('モデル名を画面に出す形にする', () => {
+  for (const [id, label] of [['claude-opus-5-5', 'Claude Opus 5.5'], ['claude-haiku-4-5-20251001', 'Claude Haiku 4.5'], ['claude-3-5-sonnet-20241022', 'Claude Sonnet 3.5'], ['claude-opus-4-20250514', 'Claude Opus 4'],
+    ['opus[1m]', 'Claude Opus'], ['claude-opus-5-5[1m]', 'Claude Opus 5.5'], ['gpt-6.3-astra', 'gpt-6.3-astra'], [undefined, '']]) assert.equal(modelLabel(id), label);
+});
+
+const reply = (model, more) => JSON.stringify({ type: 'assistant', ...more, message: { model, role: 'assistant', content: [] } });
+test('会話ログから、本体が最後に応答したモデルを取り出す', () => {
+  const log = ['切れた行', reply('claude-sonnet-5-6'), reply('claude-opus-5-6'), reply('claude-haiku-5-5', { isSidechain: true }), reply('<synthetic>')].join('\n');
+  assert.equal(transcriptModel(log), 'claude-opus-5-6');
+  assert.equal(transcriptModel(''), '');
+});
+
+test('接続先の一覧で、セッションごとのモデルを読む', { skip: process.platform === 'win32' }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-model-'));
+  const id = '11111111-2222-3333-4444-555555555555';
+  fs.mkdirSync(path.join(home, 'sessions'));
+  fs.mkdirSync(path.join(home, 'projects', 'p'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'sessions', '1.json'), JSON.stringify({ pid: 1, sessionId: id, bridgeSessionId: 'x', tmux: 'work:@1.%1' }));
+  // 端末に書かれた形に合わせ、message は model が先頭
+  fs.writeFileSync(path.join(home, 'projects', 'p', `${id}.jsonl`), Buffer.concat([Buffer.from([0x81, 0x82, 0x0a]), Buffer.from([reply('claude-opus-5-5'), reply('claude-haiku-5-5', { isSidechain: true }), reply('<synthetic>')].join('\n'))])); // 先頭は文字の途中で切れた行
+  const stub = 'tmux() { case "$*" in *list-sessions*) printf "work|1|/w\\nother|2|/o\\n" ;; *capture-pane*) echo screen ;; esac; }';
+  const list = parseSessions(execFileSync('sh', ['-c', `${stub}\n${LIST_SCRIPT}`], { env: { ...process.env, CLAUDE_CONFIG_DIR: home } }).toString());
+  fs.rmSync(home, { recursive: true, force: true });
+  assert.deepEqual(list.map((s) => [s.name, s.model, s.tail]), [['work', 'claude-opus-5-5', ['screen']], ['other', undefined, ['screen']]]);
+});
+
+test('IssueDeck のセッション名から、まとめ先のリポジトリを決める', () => {
+  const known = ['example/blog', 'example/issue-board', 'example/my.site'];
+  for (const name of ['blog-issue-40', 'blog-remote-k3m9', 'blog-code-review-5', 'blog-plan-review-5', 'blog-review-fix-5',
+    'blog-release-review-54-0eb1b08ebe92', 'blog-release-verify-54-0eb1b08ebe92', 'blog-codex-pr-review-54-0eb1b08ebe92', 'blog-release-fix-54-1a2b3c4d']) {
+    assert.equal(sessionRepo(name, known).repo, 'example/blog', name);
+  }
+  assert.deepEqual(sessionRepo('issue-board-issue-7', known).issue, { repo: 'example/issue-board', number: 7 });
+  assert.equal(sessionRepo('my-site-issue-1', known).repo, 'example/my.site');
+  assert.equal(sessionRepo('blog-release-review-54-0eb1b08ebe92', known).issue, null);
+  // 持ち主が分からない・複数あるときは、名前だけのまとめ先にして Issue は出さない
+  assert.deepEqual(sessionRepo('shop-issue-4', known), { repo: 'shop', issue: null });
+  assert.deepEqual(sessionRepo('blog-issue-4', [...known, 'other/blog']), { repo: 'blog', issue: null });
+  assert.equal(sessionRepo('blog-issue-4', ['example/blog', 'Example/Blog']).issue.number, 4);
+  for (const name of ['scratch', 'toban-claude-1a2b3c', 'blog-issue-x', '', undefined]) assert.equal(sessionRepo(name, known), null, String(name));
+});
+test('手が止まっているときの状態は、エージェントかどうかとPRで決まる', () => {
+  for (const s of ['idle', 'done']) {
+    assert.equal(turnState(s, { agent: true, pr: null }), 'ask');
+    assert.equal(turnState(s, { agent: true, pr: { number: 1, state: 'open' } }), 'review');
+    assert.equal(turnState(s, { agent: true, pr: { number: 1, state: 'merged' } }), 'merged');
+    assert.equal(turnState(s, { agent: true }), 'idle'); // まだ調べていない
+    assert.equal(turnState(s, { agent: false, pr: null }), 'idle');
+  }
+  for (const s of ['busy', 'waiting', 'stopped', 'starting']) assert.equal(turnState(s, { agent: true, pr: { number: 1, state: 'merged' } }), s);
+});
+test('PRは、開いているものを優先し、マージのあとに進んだものは使わない', () => {
+  const merged = { number: 5, state: 'closed', merged: true }, closed = { number: 6, state: 'closed', merged: false }, open = { number: 4, state: 'open', merged: false };
+  assert.deepEqual(choosePr([merged, open]), { number: 4, state: 'open' });
+  assert.deepEqual(choosePr([closed, merged]), { number: 5, state: 'merged' });
+  assert.equal(choosePr([{ ...merged, ahead: true }, closed]), null);
+  assert.equal(choosePr([]), null);
+});
+test('接続先の作業フォルダから、ブランチのPRを調べる', { skip: process.platform === 'win32' }, () => {
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-pr-'));
+  const env = { PATH: process.env.PATH, HOME: h, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const git = (...a) => execFileSync('git', a, { env, stdio: 'pipe' }).toString().trim();
+  const make = (name, branch) => { git('init', '-q', '-b', branch, path.join(h, name)); git('-C', path.join(h, name), 'commit', '-q', '--allow-empty', '-m', 'a'); return git('-C', path.join(h, name), 'rev-parse', 'HEAD'); };
+  try {
+    const sha = make("it's", 'issue-1'); make('ahead', 'issue-2'); make('base', 'develop'); make('broken', 'issue-3'); make('none', 'issue-4');
+    const old = git('-C', path.join(h, 'ahead'), 'rev-parse', 'HEAD');
+    git('-C', path.join(h, 'ahead'), 'commit', '-q', '--allow-empty', '-m', 'b');
+    // 手元に無いコミット（PR側だけが進んだ）は、マージ済みとして扱う
+    const gh = `gh() { case "$*" in *'head=o:issue-1 '*) printf '9\\tclosed\\ttrue\\t${sha}\\n' ;; *issue-2*) printf '8\\tclosed\\ttrue\\t${old}\\n' ;; *issue-3*) return 1 ;; *issue-4*) ;; *issue-5*) printf '7\\tclosed\\ttrue\\t${'a'.repeat(40)}\\n' ;; *) printf '1\\topen\\tfalse\\t${sha}\\n' ;; esac; }`;
+    make('behind', 'issue-5');
+    const items = ["it's", 'ahead', 'base', 'broken', 'none', 'behind', 'missing'].map((d) => ({ dir: `~/${d}`, repo: 'o/r' }));
+    const out = execFileSync('sh', ['-s'], { input: `${gh}\n${prScript(items)}`, env }).toString();
+    const no = { ok: true, pr: null };
+    assert.deepEqual(parsePrs(out, items.length), [{ ok: true, pr: { number: 9, state: 'merged' } }, no, no, { ok: false }, no, { ok: true, pr: { number: 7, state: 'merged' } }, no]);
+    for (const bad of [{ dir: 'a\nb', repo: 'o/r' }, { dir: '~/a', repo: 'o/r;ls' }, { dir: '', repo: 'o/r' }]) assert.throws(() => prScript([bad]));
+  } finally { fs.rmSync(h, { recursive: true, force: true }); }
+});
+test('IssueDeck のセッションは、開いていなくても計画・質問の返事待ちが分かる', { skip: process.platform === 'win32' }, () => {
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-wait-'));
+  const log = path.join(h, 'projects', '-w-r-issue-1', 's.jsonl');
+  const stub = 'git() { echo https://github.com/o/r.git; }; tmux() { case "$*" in *list-sessions*) printf "r-issue-1|1|/w/r-issue-1\\nr-issue-2|1|/w/r-issue-2\\n" ;; *capture-pane*) echo "esc to interrupt" ;; esac; }';
+  const waits = () => parseSessions(execFileSync('sh', ['-c', `${stub}\n${LIST_SCRIPT}`], { env: { PATH: process.env.PATH, HOME: h, CLAUDE_CONFIG_DIR: h } }).toString()).map((s) => !!s.waits);
+  const call = (id, name) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input: {} }] } }) + '\n';
+  const result = (id) => JSON.stringify({ type: 'user', message: { content: [{ tool_use_id: id, type: 'tool_result', content: 'ok' }] } }) + '\n';
+  try {
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    fs.writeFileSync(log, call('b1', 'Bash')); assert.deepEqual(waits(), [false, false]);
+    fs.appendFileSync(log, call('p1', 'ExitPlanMode')); assert.deepEqual(waits(), [true, false]);
+    fs.appendFileSync(log, result('p1')); assert.deepEqual(waits(), [false, false]);
+    fs.appendFileSync(log, call('q1', 'AskUserQuestion')); assert.deepEqual(waits(), [true, false]);
   } finally { fs.rmSync(h, { recursive: true, force: true }); }
 });

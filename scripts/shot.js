@@ -13,7 +13,10 @@ const { start, stop } = require('./preview');
   await page.goto(`http://127.0.0.1:${port}/`);
   await page.waitForSelector('.pane[data-s=done]', { state: 'attached', timeout: 15000 });
   for (const s of ['waiting', 'busy', 'idle', 'stopped']) await page.waitForSelector(`.pane[data-s=${s}]`, { state: 'attached' });
+  for (const s of ['ask', 'review', 'merged']) await page.waitForSelector(`.pane[data-turn=${s}]`, { state: 'attached' });
   await page.screenshot({ path: path.join(out, 'main.png') });
+  // PRを出し終えた画面
+  await page.click('#session-list button[data-pane=merged]'); await page.waitForSelector('.pane.focus .pr:not([hidden])'); await page.screenshot({ path: path.join(out, 'merged.png') });
   // 端末のリンクから開いた画像
   await page.click('#session-list button[data-pane=done]');
   const link = page.locator('.pane.focus .xterm-rows span', { hasText: 'グラフを開く' }).first();
@@ -21,12 +24,17 @@ const { start, stop } = require('./preview');
   await page.mouse.move(x, y); await page.waitForSelector('.link-tip'); await page.screenshot({ path: path.join(out, 'link.png') });
   await page.mouse.click(x, y); await page.waitForSelector('#file-img:not([hidden])'); await page.screenshot({ path: path.join(out, 'file.png') });
   await page.click('#dlg-file [data-close]');
+  await page.click('#session-list button[data-pane=missing]'); await page.waitForTimeout(300); await page.screenshot({ path: path.join(out, 'missing.png') });
   await page.click('#settings'); await page.screenshot({ path: path.join(out, 'settings.png') }); await page.click('#dlg-settings [data-close]');
   await page.click('#new'); await page.screenshot({ path: path.join(out, 'dialog.png') });
   await page.locator('input[value=repo] + span').click(); await page.waitForSelector('#repo-list [role=option]'); await page.screenshot({ path: path.join(out, 'repos.png') });
+  await page.locator('input[value=deepseek] + span').click(); await page.locator('input[value=new] + span').click(); await page.screenshot({ path: path.join(out, 'deepseek.png') });
+  // 一番狭い幅
+  await page.keyboard.press('Escape'); await page.click('#session-list button[data-pane=merged]'); await page.setViewportSize({ width: 720, height: 920 }); await page.waitForTimeout(300); await page.screenshot({ path: path.join(out, 'narrow.png') });
+  await page.setViewportSize({ width: 1500, height: 920 });
   await page.goto(`http://127.0.0.1:${port}/?empty`); await page.waitForSelector('#empty:not([hidden])'); await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, 'empty.png') });
   await b.close(); stop();
   if (errors.length) { console.error(errors.join('\n')); process.exit(1); }
-  console.log('shots/ に保存しました: main.png link.png file.png settings.png dialog.png repos.png empty.png');
+  console.log('shots/ に保存しました: main.png merged.png narrow.png link.png file.png missing.png settings.png dialog.png repos.png deepseek.png empty.png');
 })().catch((e) => { console.error(e); process.exit(1); });
