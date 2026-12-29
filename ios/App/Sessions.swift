@@ -56,7 +56,8 @@ final class Store: ObservableObject {
     func remove(_ host: SSHHost) {
         hosts.removeAll { $0.id == host.id }
         lists[host.id] = nil
-        HostKeys.forget(host)
+        // 確認鍵はホストとポートごと。同じ接続先を使う登録が残っていれば消さない
+        if !hosts.contains(where: { $0.address == host.address && $0.port == host.port }) { HostKeys.forget(host) }
         save()
     }
 

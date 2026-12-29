@@ -60,6 +60,18 @@ final class TobanTests: XCTestCase {
         XCTAssertFalse(SSHHost.isValid(target: "-o@x y"))
     }
 
+    func testHostKeyStaysWhileSameHostRemains() {
+        let first = SSHHost(name: "a", target: "one@hostkey.test")
+        let second = SSHHost(name: "b", target: "two@hostkey.test")
+        defer { HostKeys.forget(first) }
+        let store = Store(runner: DemoRunner(), hosts: [first, second])
+        HostKeys.remember("ssh-ed25519 AAAA", for: first)
+        store.remove(first)
+        XCTAssertNotNil(HostKeys.known(second))
+        store.remove(second)
+        XCTAssertNil(HostKeys.known(second))
+    }
+
     func testPublicKeyLine() throws {
         // シミュレータの Keychain が使えない環境では確かめられない
         guard let line = try? AppKey.publicLine() else { throw XCTSkip("Keychain が使えません") }

@@ -46,6 +46,17 @@ const add = async (page, agent, _title, command) => {
   await page.click('#dlg-new button[type=submit]');
 };
 
+// 更新を確認して、準備ができたら「再起動して更新」を押す
+const updateTo = async (page, version, ready) => {
+  await page.click('#settings'); await page.click('#ver-check', { timeout: 5000 }).catch(() => {}); // 起動10秒後の自動確認が先に走っていれば不要
+  await page.click('#dlg-settings [data-close]');
+  await until(`${version} への更新の準備ができる`, async () => (await page.locator('#update').innerText()).includes(version) && page.locator('#update').isVisible(), 120000);
+  await ready?.();
+  await page.click('#update');
+  // 動いているエージェントが無ければ確認は出ず、そのままアプリが閉じる
+  if (await page.locator('#dlg-confirm').isVisible().catch(() => false)) await page.click('#c-yes');
+};
+
 (async () => {
   const setup = (d) => path.join(root, d, fs.readdirSync(path.join(root, d)).find((f) => /^Agent-(Pit|Toban)-Setup-.*\.exe$/.test(f)));
   const next = JSON.parse(fs.readFileSync(path.join(root, 'dist-next', 'version.json'), 'utf8')).version;
@@ -67,21 +78,32 @@ const add = async (page, agent, _title, command) => {
   await sleep(1000); // 閉じた状態の保存（200ms 遅らせている）を待つ
   await before.app.close();
 
-  assert.equal(spawnSync(setup('dist'), ['/S']).status, 0);
-  await until('上書きで入る', () => fs.existsSync(exe) && !fs.existsSync(oldExe));
-  await until('ショートカットが新しい名前だけになる', () => fs.existsSync(path.join(startMenu, 'Agent Pit.lnk')) && !fs.existsSync(path.join(startMenu, 'Agent Toban.lnk')));
-  await until('zip版の本体が片付く', () => !fs.existsSync(path.join(programs, 'AgentToban')) && !fs.existsSync(path.join(programs, 'AgentDeck')));
-
-  // 更新の取得先だけを手元のサーバーに差し替える
-  fs.writeFileSync(path.join(home, 'resources', 'app-update.yml'), 'provider: generic\nurl: http://127.0.0.1:8099/\nupdaterCacheDirName: agent-toban-updater\n');
+  // 更新の取得先を手元のサーバーに差し替える。最初は今回の版、次の更新では版番号だけ大きい版を配る
+  let feed = 'dist';
+  const useLocalFeed = () => fs.writeFileSync(path.join(home, 'resources', 'app-update.yml'), 'provider: generic\nurl: http://127.0.0.1:8099/\nupdaterCacheDirName: agent-toban-updater\n');
   const server = http.createServer((q, r) => {
-    const f = path.join(root, 'dist-next', path.basename(decodeURIComponent(new URL(q.url, 'http://x').pathname)));
+    const f = path.join(root, feed, path.basename(decodeURIComponent(new URL(q.url, 'http://x').pathname)));
     if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); }
     const size = fs.statSync(f).size, m = /^bytes=(\d+)-(\d+)?$/.exec(q.headers.range || '');
     if (m) { const s = +m[1], e = m[2] ? +m[2] : size - 1; r.writeHead(206, { 'content-range': `bytes ${s}-${e}/${size}`, 'content-length': e - s + 1 }); return fs.createReadStream(f, { start: s, end: e }).pipe(r); }
     r.writeHead(200, { 'content-length': size }); fs.createReadStream(f).pipe(r);
   }).listen(8099, '127.0.0.1');
 
+  // 改名前の版の「再起動して更新」で、今回の版へ上げる（利用者の手元で起きる経路）
+  const current = require('../package.json').version;
+  useLocalFeed();
+  const old = await open(oldExe);
+  await updateTo(old.page, current);
+  await until('改名前の版からアプリ内で更新できる', () => fs.existsSync(exe) && !fs.existsSync(oldExe) && installed() === current, 120000);
+  await until('改名後の版が自動で開く', () => running(), 60000);
+  await sleep(3000);
+  spawnSync('taskkill', ['/F', '/T', '/IM', 'Agent Pit.exe']);
+  await until('終了を待つ', () => !running());
+  await until('ショートカットが新しい名前だけになる', () => fs.existsSync(path.join(startMenu, 'Agent Pit.lnk')) && !fs.existsSync(path.join(startMenu, 'Agent Toban.lnk')));
+  await until('zip版の本体が片付く', () => !fs.existsSync(path.join(programs, 'AgentToban')) && !fs.existsSync(path.join(programs, 'AgentDeck')));
+
+  feed = 'dist-next';
+  useLocalFeed();
   let { app, page } = await open();
   try {
     await add(page, 'claude', 'Claude');
@@ -99,11 +121,8 @@ const add = async (page, agent, _title, command) => {
     await page.locator('.pane').nth(2).locator('button', { hasText: '閉じる' }).click();
     await until('ペインを閉じる', async () => (await page.locator('.pane').count()) === 2);
 
-    await page.click('#settings'); await page.click('#ver-check', { timeout: 5000 }).catch(() => {}); // 起動10秒後の自動確認が先に走っていれば不要
-    await page.click('#dlg-settings [data-close]');
-    await until('更新の準備ができる', async () => (await page.locator('#update').innerText()).includes(next) && page.locator('#update').isVisible(), 120000);
-    await page.screenshot({ path: path.join(shots, 'windows.png') });
-    await page.click('#update'); await page.click('#c-yes');
+    // 確認のダイアログは、このPCのエージェントが動いているので出る
+    await updateTo(page, next, async () => { await page.screenshot({ path: path.join(shots, 'windows.png') }); });
     await until('更新が入る', () => installed() === next, 120000);
     await until('更新後に自動で開き直す', () => running(), 60000);
     await sleep(3000);

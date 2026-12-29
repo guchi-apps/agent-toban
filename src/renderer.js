@@ -523,6 +523,13 @@ function toggleStar(key) {
   state.stars = [...state.stars, key].slice(-100); // 終わったセッションの分が溜まり続けないように
   save(); renderSide();
 }
+// 接続先で終わったセッションの★を外す（同じ名前で始まる別のセッションに引き継がないように）。
+// 開いているペインの分は、一覧に無くても残す（準備中・再接続で同じ名前を使う）
+function pruneStars(target, sessions) {
+  const keep = new Set([...sessions.map((s) => `${target}|${s.name}`), ...state.panes.filter((p) => p.place === 'ssh' && p.host === target).map(starKey)]);
+  const stars = state.stars.filter((k) => !k.startsWith(`${target}|`) || keep.has(k));
+  if (stars.length !== state.stars.length) { state.stars = stars; save(); }
+}
 function starButton(key, label) {
   const on = starred(key), text = on ? '★を外す' : '★を付けて「あとで見る」に固定';
   const b = el('button', { className: 'star', textContent: on ? '★' : '☆', title: text, ariaLabel: `${label}: ${text}` });
@@ -710,7 +717,7 @@ async function refreshHost(target) {
   const res = await bridge.listRemote(target);
   if (cur.stale) { cur.loading = false; return refreshHost(target); }
   remote.set(target, res.sessions ? res : { ...res, last: cur.sessions || cur.last });
-  if (res.sessions) closeGone(target, res.sessions);
+  if (res.sessions) { closeGone(target, res.sessions); pruneStars(target, res.sessions); }
   for (const s of res.sessions || []) {
     for (const p of state.panes) if (p.place === 'ssh' && p.host === target && p.tmux === s.name) { setRepo(p, s.repo); setTopic(p, s.topic); const v = views.get(p.id); if (v) setModel(v, s.model); }
   }
@@ -729,7 +736,9 @@ function closeGone(target, sessions) {
 }
 async function removeHost(h) {
   if (!(await confirmBox(`「${h.name}」を一覧から削除しますか？`, '接続先で動いているエージェントには影響しません。', '削除'))) return;
-  state.hosts = state.hosts.filter((x) => x !== h); remote.delete(h.target); save(); renderSide();
+  state.hosts = state.hosts.filter((x) => x !== h); remote.delete(h.target);
+  pruneStars(h.target, []);
+  save(); renderSide();
 }
 
 /* ---------- ダイアログ ---------- */

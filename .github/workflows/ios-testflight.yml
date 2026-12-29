@@ -16,10 +16,7 @@ concurrency:
   group: ios-testflight
   cancel-in-progress: false
 
-env:
-  ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-  ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-  ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+# App Store Connect の鍵は、使うステップの env にだけ置く（ワークフローやジョブの env に置かない）
 
 jobs:
   detect:
@@ -57,17 +54,18 @@ jobs:
         name: 版とビルド番号を決める
         run: |
           echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
-          echo "build=$((GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))" >> "$GITHUB_OUTPUT"
+          # 再実行しても番号を変えない（下の「上げ済みか」の確認が効くように）。末尾の 01 は、これまでに配った番号より大きくするため
+          echo "build=$((GITHUB_RUN_NUMBER * 100 + 1))" >> "$GITHUB_OUTPUT"
       - id: prepare
         name: Bundle ID とアプリの登録を確かめる
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
         run: node ios/scripts/asc-api.mjs prepare
       - run: brew install xcodegen
       - name: プロジェクトを作る
         run: cd ios && xcodegen generate
-      - name: APIキーを置く
-        run: |
-          mkdir -p ~/.appstoreconnect/private_keys
-          printf '%s' "$ASC_KEY_P8" | base64 --decode > ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
       # ここでは署名しない。署名ありでアーカイブすると、実行のたびに開発用の証明書が増えて上限に当たる
       - name: アーカイブ
         env:
@@ -81,9 +79,19 @@ jobs:
             CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="$TEAM" \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" 2>&1 \
             | tee archive.log | grep -E "error:|warning: .*[Ii]con|ARCHIVE " || { tail -n 60 archive.log; exit 1; }
+      # 鍵のファイルは、アーカイブが終わってから置く
+      - name: APIキーを置く
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          printf '%s' "$ASC_KEY_P8" | base64 --decode > ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
       - name: 署名して書き出す
         env:
           TEAM: ${{ steps.prepare.outputs.team }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
           cat > "$RUNNER_TEMP/export.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
@@ -103,6 +111,9 @@ jobs:
         env:
           VERSION: ${{ steps.number.outputs.version }}
           BUILD: ${{ steps.number.outputs.build }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
         run: |
           # 失敗したジョブの再実行で、二重に上げない
           rc=0
@@ -127,7 +138,11 @@ jobs:
       BUILD: ${{ needs.upload.outputs.build }}
     steps:
       - uses: actions/checkout@v4
-      - run: node ios/scripts/asc-api.mjs distribute --version "$VERSION" --build "$BUILD"
+      - env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: node ios/scripts/asc-api.mjs distribute --version "$VERSION" --build "$BUILD"
       # 印は配り終えてから付ける。途中で失敗した変更は、次の反映でもう一度配る
       - name: 配った版の印を付ける
         run: |
