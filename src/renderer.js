@@ -2,7 +2,7 @@
 /* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, AGENTS, turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo, fileTarget, findPaths, imageType, bridge */
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
-const STATUS = { starting: '起動中', busy: '作業中', waiting: '確認待ち', ask: '指示待ち', review: 'レビュー中', merged: '完了', idle: '待機中', stopped: '停止' };
+const STATUS = { starting: '起動中', busy: '作業中', waiting: '確認待ち', ask: '指示待ち', review: 'レビュー中', merged: '完了', idle: '待機中', stopped: '停止', failed: '失敗' };
 const THEME = {
   background: '#0c0f14', foreground: '#d7dde6', cursor: '#d7dde6', cursorAccent: '#0c0f14', selectionBackground: '#2b3550',
   black: '#1b2029', red: '#f0897b', green: '#6fd39a', yellow: '#e6bd62', blue: '#8fa6ff', magenta: '#c69adb', cyan: '#6cc3d6', white: '#cdd9dc',
@@ -253,11 +253,19 @@ function drawState(v) {
 const lookingAt = (v) => focused === v.pane.id && document.hasFocus();
 function alertUser(v, what) { if (!lookingAt(v)) bridge.notify(v.pane.id, v.pane.title, `${v.pane.title}${what}`); }
 
+// 接続先の一覧で、失敗して画面だけが残っていると分かったレビュー
+const failedRemote = (p) => p.place === 'ssh' && !!remote.get(p.host)?.sessions?.some((s) => s.name === p.tmux && s.failed);
+
 function tick() {
   const now = Date.now();
   for (const v of views.values()) {
     if (!v.running) continue;
     const plain = v.pane.agent === 'shell' && !v.pane.attach;
+    if (failedRemote(v.pane)) {
+      v.quietSince = 0;
+      if (v.status !== 'failed') { setStatus(v, 'failed'); alertUser(v, 'が失敗しました'); }
+      continue;
+    }
     if (v.pane.issue) pollIssue(v, now);
     pollModel(v, now);
     let s = plain ? 'idle' : classify(tailText(v));
@@ -305,7 +313,7 @@ function isAgent(v) {
 }
 const turnOf = (v) => turnState(v.status, { agent: isAgent(v), pr: prOf(v.pane) });
 const restAgent = (s) => !!(s.issue || s.model || s.topic);
-const restTurn = (h, s) => turnState(s.waits ? 'waiting' : classify(s.tail.join('\n')), { agent: restAgent(s), pr: prState(h.target, s.path, prRepo(s)) });
+const restTurn = (h, s) => s.failed ? 'failed' : turnState(s.waits ? 'waiting' : classify(s.tail.join('\n')), { agent: restAgent(s), pr: prState(h.target, s.path, prRepo(s)) });
 const prLoading = new Set(); // 調べている途中の接続先
 // 止まっているものだけを、接続先ごとに1回の接続にまとめて調べる
 function pollPrs(now) {

@@ -257,6 +257,7 @@ case $m in *'no server running'*|*'no sessions'*|*'(No such file or directory)'*
 fi
 [ -n "$s" ] && printf '%s\\n' "$s" | while IFS= read -r l; do
 printf '@@S|%s\\n' "$l"
+printf '@@D|%s\\n' "$(tmux -u display-message -p -t "=\${l%%|*}:" '#{pane_dead}:#{pane_dead_status}' </dev/null 2>/dev/null)"
 p=\${l#*|}; p=\${p#*|}; printf '@@O|%s\\n' "$(git -C "$p" config --get remote.origin.url 2>/dev/null)"
 printf '@@T|%s\\n' "$(tmux -u display-message -p -t "=\${l%%|*}:" '#{pane_title}' </dev/null 2>/dev/null)"
 case \${l%%|*} in *-remote-*)
@@ -310,6 +311,9 @@ function githubRepo(originUrl) {
   return (m && repoOf(m[1])) || null;
 }
 
+// issue-deck が自動で動かすレビューの tmux 名。失敗したものは、原因を読めるように画面が残る
+const REVIEW_RE = /-(?:(?:plan|code)-review-\d+|(?:release-review|release-verify|codex-pr-review)-\d+-[0-9a-f]{12}|release-fix-\d+-[\w-]{1,8})$/;
+
 function parseSessions(out) {
   if (out.includes('@@NOTMUX')) throw new Error('接続先に tmux が入っていません。');
   const failed = out.match(/^@@ERR\|(.*)$/m);
@@ -321,6 +325,10 @@ function parseSessions(out) {
     if (line.startsWith('@@S|')) {
       const [name, activity, ...path] = line.slice(4).split('|');
       list.push({ name, activity: Number(activity) || 0, path: path.join('|'), tail: [] });
+    } else if (line.startsWith('@@D|') && list.length && !list[list.length - 1].tail.length) {
+      // "終了済みか:終了コード"。シグナルで止まると終了コードは空になる
+      const s = list[list.length - 1], [dead, code] = line.slice(4).split(':');
+      if (dead === '1' && code !== '0' && REVIEW_RE.test(s.name)) s.failed = true;
     } else if (line.startsWith('@@O|') && list.length) {
       const s = list[list.length - 1];
       const repo = githubRepo(line.slice(4)), issue = issueOf(s.name, line.slice(4));

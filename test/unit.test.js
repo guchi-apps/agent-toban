@@ -121,6 +121,16 @@ test('一覧の解析', () => {
   assert.deepEqual(parseSessions('@@S|a|10|/p|q\nx\n@@S|b|11|/z\n@@END\n').map((s) => [s.name, s.path, s.tail.length]), [['a', '/p|q', 1], ['b', '/z', 0]]);
   assert.throws(() => parseSessions('@@S|a|1|/p\n'));
 });
+test('失敗して残ったレビューだけに印を付ける', () => {
+  const row = (name, dead) => `@@S|${name}|1|/z\n@@D|${dead}\n画面\n`;
+  const failed = (name, dead) => !!parseSessions(`${row(name, dead)}@@END\n`)[0].failed;
+  for (const n of ['a-plan-review-26', 'a-code-review-3', 'a-release-review-5-0123456789ab', 'a-release-verify-5-0123456789ab', 'a-codex-pr-review-5-0123456789ab', 'a-release-fix-5-ab12cd34']) assert.equal(failed(n, '1:1'), true, n);
+  assert.equal(failed('a-plan-review-26', '1:'), true);
+  assert.equal(failed('a-plan-review-26', '1:0'), false);
+  assert.equal(failed('a-plan-review-26', '0:'), false);
+  assert.equal(failed('a-issue-26', '1:1'), false);
+  assert.deepEqual(parseSessions(`${row('a-plan-review-1', '1:1')}@@END\n`)[0].tail, ['画面']);
+});
 test('状態の判定', () => {
   assert.equal(classify('Do you want to proceed?\n❯ 1. Yes\n  2. No'), 'waiting');
   assert.equal(classify('> 1. Sign in with ChatGPT\n  Press enter to continue'), 'waiting');

@@ -67,7 +67,7 @@ main { order: 1; display: flex; flex-direction: column; min-width: 0; min-height
 .pane[data-s=waiting] header button.end:hover { background: rgb(0 0 0 / .2); }
 .pane[data-s=waiting] .lamp { background: #2a1d00; box-shadow: none; }
 .pane[data-s=done] header .st { color: var(--ink); font-weight: 700; }
-.pane[data-s=stopped] header .st { color: var(--stop); }
+.pane[data-s=stopped] header .st, .pane[data-s=failed] header .st { color: var(--stop); }
 /* 端末の行数・桁数は、この箱の高さ・幅から決まる。余白を含めると、その分だけ端末が下のカードへはみ出す */
 .term { box-sizing: content-box; flex: 1; min-height: 0; padding: 8px 2px 4px 10px; position: relative; isolation: isolate; }
 
@@ -80,6 +80,7 @@ main { order: 1; display: flex; flex-direction: column; min-width: 0; min-height
 :is([data-s=review], [data-turn=review]) .lamp { background: radial-gradient(circle, var(--dim) 0 2px, transparent 2.6px); box-shadow: inset 0 0 0 1.5px var(--dim); }
 :is([data-s=merged], [data-turn=merged]) .lamp { width: 6px; height: 10px; margin: 0 1.5px; background: none; box-shadow: none; border: solid var(--dim); border-width: 0 1.5px 1.5px 0; border-radius: 0; transform: translateY(-1px) rotate(42deg); }
 [data-s=stopped] .lamp { box-shadow: inset 0 0 0 1.5px var(--stop); }
+[data-s=failed] .lamp { background: var(--stop); box-shadow: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .lamp { animation: none !important; } }
 
@@ -162,7 +163,7 @@ h2 { font-size: 12px; font-weight: 700; color: var(--dim); margin: 0 0 3px 6px; 
 .list [data-s=ask] .st { color: var(--ink); }
 /* まだ見ていない返答 */
 .list .fresh :is(.name, .st) { color: var(--ink); font-weight: 700; }
-.list [data-s=stopped] .st { color: var(--stop); }
+.list [data-s=stopped] .st, .list [data-s=failed] .st { color: var(--stop); }
 .note { color: var(--faint); margin: 4px 6px; font-size: 12px; overflow-wrap: anywhere; user-select: text; }
 
 /* ===== IssueDeck（左の内容領域に開く） ===== */
