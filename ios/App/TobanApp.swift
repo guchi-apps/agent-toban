@@ -4,6 +4,7 @@ import SwiftUI
 struct TobanApp: App {
     @StateObject private var store: Store
     @State private var path: [Row] = []
+    private let demoNew = ProcessInfo.processInfo.arguments.contains("-demoNew")
     @Environment(\.scenePhase) private var phase
 
     init() {
@@ -22,7 +23,7 @@ struct TobanApp: App {
     var body: some Scene {
         WindowGroup {
             NavigationStack(path: $path) {
-                SessionList()
+                SessionList(path: $path, startAdding: demoNew)
                     .navigationDestination(for: Row.self) { SessionView(row: $0) }
             }
             .environmentObject(store)
@@ -55,6 +56,9 @@ struct DemoRunner: Runner {
         ❯ 1. Yes
           2. No
         """
+        if script.contains("@@NOGH") {
+            return CommandResult(stdout: "example/booking\ttrue\t2026-01-03T00:00:00Z\nexample/blog\tfalse\t2026-01-02T00:00:00Z\n@@END\n", stderr: "", status: 0)
+        }
         if script.contains("@@NOTMUX") {
             let list = """
             @@S|toban-claude-1a2b3c|0|~/apps/booking

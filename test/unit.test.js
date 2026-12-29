@@ -599,3 +599,22 @@ test('iPhone版は、IssueDeck で答えたあとに一覧の古い印で確認�
   assert.equal(mobile.parseScreen(screenOut('> ', askUser(false)), 'N', session).status, 'waiting');
   assert.equal(mobile.parseScreen(screenOut('> ', done), 'N', session).status, 'ask');
 });
+
+const startForm = (more) => ({ id: '1a2b3c4d-0000-4000-8000-000000000000', sessionId: '9f8e7d6c-0000-4000-8000-000000000000', agent: 'claude', mode: 'new', ...more });
+
+test('iPhone 版: 追加画面の入力から、Windows 版と同じ名前と場所で始める', () => {
+  assert.deepEqual(mobile.agentList().map((a) => a.id), ['claude', 'codex', 'gemini', 'deepseek']);
+  const { script, session } = mobile.startPlan(startForm({ mode: 'repo', repo: 'https://github.com/example/blog' }));
+  assert.equal(session.name, 'toban-claude-1a2b3c');
+  assert.equal(session.path, '~/apps/blog-worktrees/toban-1a2b3c4d');
+  assert.equal(session.group, 'blog');
+  assert.match(script, /has-session -t '=toban-claude-1a2b3c'/);
+  assert.equal(mobile.startPlan(startForm({ name: 'memo' })).session.path, '~/agent-work/memo');
+  assert.equal(mobile.startPlan(startForm({ mode: 'dir' })).session.path, '~');
+});
+
+test('iPhone 版: 始められない入力は断る', () => {
+  for (const bad of [{ name: '../x' }, { mode: 'repo', repo: 'blog' }, { mode: 'dir', dir: 'apps' }, { agent: 'shell' }, { agent: 'deepseek', mode: 'dir', dir: '~/' }, { model: 'a;b' }]) {
+    assert.throws(() => mobile.startPlan(startForm(bad)), Error, JSON.stringify(bad));
+  }
+});

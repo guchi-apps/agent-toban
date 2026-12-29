@@ -37,6 +37,23 @@ final class TobanTests: XCTestCase {
         XCTAssertThrowsError(try SharedScripts.shared.keyScript("ok", key: "C-c"))
     }
 
+    func testStartAddsRow() async throws {
+        let (store, _) = try await demoRow()
+        var form = StartForm()
+        form.mode = "repo"
+        form.repo = "example/booking"
+        let row = try await store.start(form, on: DemoRunner.host)
+        XCTAssertEqual(row.session.name, "toban-claude-\(form.id.prefix(6))")
+        XCTAssertEqual(row.session.group, "booking")
+        XCTAssertTrue(store.groups.flatMap(\.rows).contains { $0.id == row.id })
+    }
+
+    func testAgentsAndReposComeFromSharedScripts() async throws {
+        XCTAssertEqual(try SharedScripts.shared.agentList().map(\.id), ["claude", "codex", "gemini", "deepseek"])
+        let repos = try await Store(runner: DemoRunner(), hosts: [DemoRunner.host]).repos(on: DemoRunner.host)
+        XCTAssertEqual(repos, ["example/booking", "example/blog"])
+    }
+
     func testHostTarget() {
         XCTAssertTrue(SSHHost.isValid(target: "me@100.64.0.1"))
         XCTAssertFalse(SSHHost.isValid(target: "subpc"))

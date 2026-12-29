@@ -90,6 +90,24 @@ final class Store: ObservableObject {
         if hosts.contains(where: { $0.id == host.id }) { lists[host.id] = list }
     }
 
+    /* 新しく始める */
+
+    func repos(on host: SSHHost) async throws -> [String] {
+        let output = try await runner.run(try SharedScripts.shared.repoScript(), on: host)
+        return try SharedScripts.shared.parseRepoList(output.stdout)
+    }
+
+    /// 接続先で起こして、開く行を返す。準備は接続先で続くので、すぐ返る
+    func start(_ form: StartForm, on host: SSHHost) async throws -> Row {
+        let plan = try SharedScripts.shared.startPlan(form)
+        _ = try await runner.run(plan.script, on: host)
+        // 次の更新を待たずに一覧へ出す
+        var list = lists[host.id] ?? HostSessions(host: host)
+        if !list.sessions.contains(where: { $0.name == plan.session.name }) { list.sessions.append(plan.session) }
+        lists[host.id] = list
+        return Row(host: host, session: plan.session)
+    }
+
     private var rows: [Row] {
         hosts.flatMap { host in (lists[host.id]?.sessions ?? []).map { Row(host: host, session: $0) } }
     }
