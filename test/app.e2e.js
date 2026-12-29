@@ -193,6 +193,7 @@ const copyImage = (page) => page.evaluate(async () => {
     await clip(({ clipboard }) => clipboard.writeText('leak-paste'));
     await page.keyboard.type('leak-key'); await page.keyboard.press('Enter'); await page.keyboard.press('Control+V');
     await page.locator('.pane').nth(0).locator('.term').click({ button: 'right' });
+    await copyImage(page); await page.keyboard.press('Control+V'); // 画像の貼り付けも届かない（届くと下の GOT:back の前にパスが付く）
     await page.keyboard.press('Shift+G'); await until('G で末尾へ', async () => (await at()) === '末尾');
     await page.keyboard.press('Shift+?'); await until('? でキー操作の一覧', () => page.locator('#dlg-keys').isVisible());
     await page.keyboard.press('Escape'); await until('一覧だけ閉じる', async () => await page.locator('#dlg-keys').isHidden() && (await at()) === '末尾');
