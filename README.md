@@ -112,6 +112,10 @@ SSH 接続先の一覧で、tmux 名が `<repo>-issue-<番号>` のセッショ�
 - このPCのエージェント: 止まる。次回起動時、Claude Code は同じ会話、Gemini は直近の会話を再開し、Codex は会話の一覧を出す。
 - SSH 接続先のエージェント: tmux で動き続ける。次回起動時に自動でつなぎ直す。
 
+## 同梱フォント
+
+エージェントの画面の文字には [UDEV Gothic](https://github.com/yuru7/udev-gothic) v2.2.0 の HS 版（全角スペースを可視化しない版）（SIL Open Font License 1.1。全文は `assets/fonts/LICENSE`）を使う。
+
 ## 開発
 
 ```bash

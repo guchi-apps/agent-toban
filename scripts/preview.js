@@ -2,8 +2,8 @@
 // 見た目の確認ページ: アプリと同じ画面を、見本データでブラウザに出す（PORT=4173 npm run dev）
 const http = require('node:http'), fs = require('node:fs'), path = require('node:path');
 const root = path.join(__dirname, '..');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.ico': 'image/x-icon' };
-const ALLOWED = [/^\/src\/[\w.-]+$/, /^\/preview\/[\w.-]+$/, /^\/assets\/[\w.-]+$/, /^\/node_modules\/@xterm\/[\w-]+\/(lib|css)\/[\w.-]+$/];
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf' };
+const ALLOWED = [/^\/src\/[\w.-]+$/, /^\/preview\/[\w.-]+$/, /^\/assets\/[\w.-]+$/, /^\/assets\/fonts\/[\w-]+\.ttf$/, /^\/node_modules\/@xterm\/[\w-]+\/(lib|css)\/[\w.-]+$/];
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x'), { search } = url;

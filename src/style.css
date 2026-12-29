@@ -1,6 +1,10 @@
 /* 普段は静かで、人の操作が要るペイン（確認待ち）だけ見出しが琥珀色に灯る。
    右にセッション一覧、左に「最後に選んだ1つ」を大きく表示する。角はシャープめ */
+/* エージェントの画面の文字。英数字と日本語の幅が 1:2 にそろう UDEV Gothic を同梱する（assets/fonts） */
+@font-face { font-family: "UDEV Gothic"; font-weight: 400; src: url("../assets/fonts/UDEVGothicHS-Regular.ttf"); }
+@font-face { font-family: "UDEV Gothic"; font-weight: 700; src: url("../assets/fonts/UDEVGothicHS-Bold.ttf"); }
 :root {
+  --mono: "UDEV Gothic", "BIZ UDGothic", Consolas, "Noto Sans Mono CJK JP", monospace;
   --bg: #0f1217; --panel: #171b22; --panel2: #1b2029; --raise: #232833; --line: #272d37;
   --screen: #0c0f14; --ink: #e9ebef; --dim: #9aa1ad; --faint: #6b7280; --closed: #848c99; --select: #2e3543;
   --wait: #f2b23c; --stop: #f0897b; --focus: #8fa6ff;
@@ -80,7 +84,7 @@ main { order: 1; display: flex; flex-direction: column; min-width: 0; min-height
 .card-head button { padding: 2px 8px; font-size: 12px; }
 .card-body { min-height: 0; overflow: auto; user-select: text; background: var(--screen); border-radius: var(--r-xs); padding: 8px 11px; line-height: 1.55; }
 .card-body.plan, .card-body.mono { white-space: pre-wrap; overflow-wrap: anywhere; }
-.card-body.mono { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; }
+.card-body.mono { font-family: var(--mono); font-size: 12px; }
 .card-body .qa p { margin: 0 0 4px; }
 .card-body .qa ul { margin: 0 0 8px; padding-left: 1.2em; color: var(--dim); }
 .card-body .qa li b { color: var(--ink); font-weight: 400; }
@@ -204,7 +208,7 @@ legend { padding: 0; margin-bottom: 4px; color: var(--dim); }
 .with-btn button { flex: none; color: var(--ink); }
 .hint { color: var(--dim); font-size: 12px; margin: 0; }
 .hint.where { margin: -6px 0 14px; overflow-wrap: anywhere; min-height: 1.4em; }
-.hint.where b { color: var(--ink); font-weight: 400; font-family: "Cascadia Mono", Consolas, monospace; }
+.hint.where b { color: var(--ink); font-weight: 400; font-family: var(--mono); }
 .hint.where .warn { color: var(--ink); }
 .error { color: var(--stop); margin: 8px 0 0; }
 .error:empty { display: none; }
@@ -234,7 +238,7 @@ menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; margin: 1
 .seg button { background: none; color: var(--dim); padding: 5px 12px; }
 .seg button:hover { background: var(--raise); color: var(--ink); }
 .seg output { min-width: 34px; text-align: center; font-variant-numeric: tabular-nums; }
-#font-sample { margin: 0 12px 12px; padding: 8px 11px; background: var(--screen); border-radius: var(--r-xs); color: #d7dde6; font-family: "Cascadia Mono", "BIZ UDGothic", Consolas, "Noto Sans Mono CJK JP", monospace; white-space: nowrap; overflow: hidden; }
+#font-sample { margin: 0 12px 12px; padding: 8px 11px; background: var(--screen); border-radius: var(--r-xs); color: #d7dde6; font-family: var(--mono); white-space: nowrap; overflow: hidden; }
 
 /* ===== 端末のリンクから開くファイル ===== */
 .link-tip { position: absolute; z-index: 6; max-width: calc(100% - 16px); margin: 0; padding: 2px 8px; background: var(--raise); border: 1px solid var(--line); border-radius: var(--r-sm); font-size: 12px; overflow-wrap: anywhere; pointer-events: none; }

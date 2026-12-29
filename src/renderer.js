@@ -45,7 +45,7 @@ function addPane(pane) { state.panes.push(pane); mount(pane); layout(); focusPan
 function mount(pane) {
   const term = new Terminal({
     allowProposedApi: true, theme: THEME, fontSize: state.fontSize, scrollback: 8000, minimumContrastRatio: 3,
-    fontFamily: '"Cascadia Mono", "BIZ UDGothic", Consolas, "Noto Sans Mono CJK JP", monospace',
+    fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono').trim(),
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
@@ -1067,6 +1067,8 @@ $('#update').onclick = async () => {
   const r = await bridge.load(); ({ home, workRoot, sep } = r); version = r.version; drawUpdate(r.update);
   if (r.data) state = { ...state, ...r.data };
   if (state.rightWidth) setRightWidth(state.rightWidth);
+  // 端末は開いた時点の文字の幅を覚えるので、同梱フォントを読み込んでから作る
+  await Promise.allSettled(['400', '700'].map((w) => document.fonts.load(`${w} 13px "UDEV Gothic"`)));
   for (const p of state.panes) mount(p);
   layout();
   if (state.panes.length) focusPane(orderedPanes()[0].id);
