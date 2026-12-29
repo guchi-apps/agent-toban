@@ -75,6 +75,18 @@
     const [name, major, minor] = /^\d/.test(m[1]) ? [m[3], m[1], m[2]] : [m[1], m[2], m[3]];
     return `Claude ${name[0].toUpperCase()}${name.slice(1)} ${major}${minor ? `.${minor}` : ''}`;
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = { classify, choices, confirmText, agentTitle, modelLabel };
-  else { root.modelLabel = modelLabel; root.classify = classify; root.choices = choices; root.confirmText = confirmText; root.agentTitle = agentTitle; }
+  // IssueDeck のセッション名は "<リポジトリ名>-<用途>-…"。作業フォルダからリポジトリが分からないときのまとめ先に使う。
+  // 持ち主は名前に無いので、分かっている "owner/repo" が1つに決まればそれに合わせ、決まらなければ名前だけを返す。
+  // ここで分かる issue は一覧の表示用。ペインには持たせない（共有フォルダの別の会話ログを読んでしまう）
+  const SESSION = /^(.+?)-(?:issue-([1-9]\d{0,8})|remote-[a-z0-9]+|(?:code|plan)-review-\d+|review-fix-\d+|(?:codex-pr-review|release-verify|release-review)-\d+-[0-9a-f]+|release-fix-\d+-[\w-]+)$/;
+  const safeName = (s) => s.replace(/[^A-Za-z0-9_-]/g, '-').toLowerCase(); // IssueDeck が名前を作るときの置き換え
+  function sessionRepo(name, known = []) {
+    const m = String(name || '').match(SESSION);
+    if (!m) return null;
+    const found = new Map(known.filter((r) => r && safeName(r.split('/').pop()) === m[1].toLowerCase()).map((r) => [r.toLowerCase(), r]));
+    const full = found.size === 1 ? [...found.values()][0] : null;
+    return { repo: full || m[1], issue: full && m[2] ? { repo: full, number: Number(m[2]) } : null };
+  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = { classify, choices, confirmText, agentTitle, modelLabel, sessionRepo };
+  else { root.sessionRepo = sessionRepo; root.modelLabel = modelLabel; root.classify = classify; root.choices = choices; root.confirmText = confirmText; root.agentTitle = agentTitle; }
 })(typeof window !== 'undefined' ? window : globalThis);

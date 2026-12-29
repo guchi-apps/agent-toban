@@ -1,5 +1,5 @@
 'use strict';
-/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, AGENTS, classify, choices, confirmText, agentTitle, modelLabel, fileTarget, findPaths, imageType, bridge */
+/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, AGENTS, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo, fileTarget, findPaths, imageType, bridge */
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const STATUS = { starting: '起動中', busy: '作業中', waiting: '確認待ち', done: '完了', idle: '待機中', stopped: '停止' };
@@ -371,19 +371,25 @@ function drawCard(v, c) {
 /* ---------- サイドバー ---------- */
 // 開いているペインと、接続先で動いていてまだ開いていないセッションを、リポジトリごとにまとめる。
 // グループは名前順（分からないものは末尾の「その他」）、中は開いた順 → 未オープンの名前順。定期的な更新で並びが動かないようにする
-const repoOfItem = (x) => x.issue?.repo || x.repo || '';
-const baseName = (repo) => repo.split('/')[1];
+// 持ち主が分からないまとめ先は "repo" だけになる
+const baseName = (repo) => repo.split('/').pop();
+const knownRepos = () => [...state.panes, ...[...remote.values()].flatMap((r) => r.sessions || [])].map((x) => x.issue?.repo || x.repo).concat(state.recentRepos);
+// 作業フォルダから分からないときは、接続先のセッション名から決める（ペインは place と tmux、一覧のセッションは name を持つ）
+const byName = (x, known) => sessionRepo(x.place ? x.place === 'ssh' && x.tmux : x.name, known);
+const repoOfItem = (x, known) => x.issue?.repo || x.repo || byName(x, known)?.repo || '';
+// 一覧に「#番号 見出し」を出すための Issue。名前から分かったものは表示にしか使わない
+const shownIssue = (x) => x.issue || byName(x, knownRepos())?.issue;
 function groups() {
-  const map = new Map();
+  const map = new Map(), known = knownRepos();
   const at = (repo) => {
     const key = repo.toLowerCase();
     if (!map.has(key)) map.set(key, { repo, panes: [], rest: [] });
     return map.get(key);
   };
-  for (const p of state.panes) at(repoOfItem(p)).panes.push(p);
+  for (const p of state.panes) at(repoOfItem(p, known)).panes.push(p);
   for (const h of state.hosts) {
     const opened = new Set(state.panes.filter((p) => p.place === 'ssh' && p.host === h.target).map((p) => p.tmux));
-    for (const s of remote.get(h.target)?.sessions || []) if (!opened.has(s.name)) at(repoOfItem(s)).rest.push({ h, s });
+    for (const s of remote.get(h.target)?.sessions || []) if (!opened.has(s.name)) at(repoOfItem(s, known)).rest.push({ h, s });
   }
   const list = [...map.values()];
   for (const g of list) {
@@ -433,6 +439,8 @@ function paneLabel(p, repo) {
     const title = (p.place === 'ssh' && issueTitle(p.host, p.issue)) || p.issueTitle;
     return title ? { num: `#${p.issue.number}`, name: title } : { name };
   }
+  const guess = shownIssue(p), guessed = guess && issueTitle(p.host, guess);
+  if (guessed) return { num: `#${guess.number}`, name: guessed };
   return { name: p.topic || name };
 }
 function item({ status, num, name, device, tone = '', model, tip, onclick, current }) {
@@ -451,8 +459,8 @@ function paneItem(p, repo) {
   return li;
 }
 function restItem({ h, s }) {
-  const title = s.issue && issueTitle(h.target, s.issue);
-  const num = title ? `#${s.issue.number}` : '';
+  const issue = shownIssue(s), title = issue && issueTitle(h.target, issue);
+  const num = title ? `#${issue.number}` : '';
   const name = title || (s.issue ? `#${s.issue.number}` : s.topic || s.name);
   const tip = `${title || s.topic ? `${[num, name].filter(Boolean).join(' ')}\n` : ''}${s.name}\n${s.issue ? `IssueDeck ${s.issue.repo}#${s.issue.number}\n` : ''}${s.path}\n押すと開きます`;
   const li = item({ status: classify(s.tail.join('\n')), num, name, device: h.name, tone: toneOf(h.target), model: modelLabel(s.model), tip, onclick: () => openRemote(h, s) });
