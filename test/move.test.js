@@ -141,6 +141,20 @@ test('準備の間に元が変わったら、止めずにやめて、移し先�
   assert.match(r.error, /元の作業が進みました/); assert.equal(r.back, undefined); assert.equal(stopped, false);
   assert.ok(!fs.existsSync(path.join(w.homes.local, 'agent-work', 'repos', 'blog-worktrees', 'toban-abcd1234')));
 });
+for (const existing of [true, false]) {
+  test(`失敗したら、移し先のブランチを元に戻す（前から${existing ? 'ある' : '無い'}とき）`, posix, async (t) => {
+    const w = world(t), s = w.source('a'), src = w.place('a'), dst = w.place('local');
+    const base = path.join(w.homes.local, 'agent-work', 'repos', 'blog'); fs.mkdirSync(path.dirname(base), { recursive: true });
+    w.git('local', w.homes.local, 'clone', '-q', `https://github.com/${REPO}.git`, base);
+    if (existing) w.git('local', base, 'branch', '-q', 'issue-5');
+    const refs = () => w.git('local', base, 'for-each-ref'), before = refs();
+    let during;
+    const r = await move(src, dst, s.pane, { id: 'abcd1234', stop: s.stop, step: (m) => { if (/会話を送って/.test(m)) { during = refs(); s.put('a.txt', 'changed\n'); } } });
+    assert.match(r.error, /元の作業が進みました/);
+    assert.notEqual(during, before); assert.equal(refs(), before);
+    assert.equal((await move(src, dst, s.pane, { id: 'abcd1235', stop: s.stop })).error, undefined, 'やり直せる');
+  });
+}
 test('元が止まったと確かめられなければ、移し先で開かない', posix, async (t) => {
   const w = world(t), s = w.source('a');
   const r = await move(w.place('a'), w.place('local'), s.pane, { id: 'abcd1234', stop: async () => {}, wait: 500 });

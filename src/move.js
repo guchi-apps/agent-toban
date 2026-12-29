@@ -279,9 +279,12 @@ async function move(src, dst, pane, { id, stop, step = () => {}, wait = 15000 })
     const file = `${await text(dst.git(base, ['rev-parse', '--absolute-git-dir']))}/agent-pit-move-${id}.bundle`;
     undo.push(() => dst.git(base, ['update-ref', '-d', ref]));
     try { await dst.write(file, bundle); await dst.git(base, ['fetch', '-q', file, `${ref}:${ref}`]); } finally { await dst.rm(file).catch(() => {}); }
+    const own = `refs/heads/${s.branch}`, old = mode === 'free' ? await tryText(dst.git(base, ['rev-parse', '-q', '--verify', own])) : '';
+    // 失敗したら、移し先のブランチも元に戻す。前からあったものは、こちらが進めたときだけ戻す
+    if (mode === 'free') undo.push(() => dst.git(base, old ? ['update-ref', own, old, s.head] : ['branch', '-q', '-D', s.branch]));
     undo.push(() => dst.git(base, ['worktree', 'remove', '--force', dir]));
     await dst.git(base, ['worktree', 'add', '-q', ...(mode === 'free' ? ['-B', s.branch] : ['--detach']), dir, s.head]);
-    if (mode === 'free') await ok(dst.git(dir, ['branch', '-q', `--set-upstream-to=origin/${s.branch}`])); // GitHub に無いブランチなら付かない
+    if (mode === 'free' && !old) await ok(dst.git(dir, ['branch', '-q', `--set-upstream-to=origin/${s.branch}`])); // GitHub に無いブランチなら付かない
     await dst.git(dir, ['read-tree', '-m', '-u', 'HEAD', commit]);
     await dst.git(dir, ['reset', '-q']); // 送るために作ったコミットは履歴に残さず、未コミットの変更に戻す
     await dst.git(base, ['update-ref', '-d', ref]);
