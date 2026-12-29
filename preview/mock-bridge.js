@@ -8,15 +8,15 @@
   const intro = `${b}Claude Code${r} ${d}（見本）${r}\r\n\r\n`;
   const pane = (id, title, agent, place, dir, more) => ({ id, title, agent, place: place ? 'ssh' : 'local', host: place, dir, tmux: id, sessionId: id, ...more });
   const panes = [
-    pane('wait', '予約サイト #12', 'claude', 'me@subpc', '~/apps/booking', { repo: 'example/booking', model: 'opus', effort: 'high' , tmux: 'toban-claude-1a2b3c' }),
+    pane('wait', '予約サイト #12', 'claude', 'me@subpc', '~/apps/booking', { repo: 'example/booking', model: 'opus', effort: 'high', tmux: 'toban-claude-1a2b3c' }),
     pane('plan', '#56 blog', 'shell', 'me@subpc', '~/apps/blog-worktrees/issue-56', { attach: true, tmux: 'blog-issue-56', issue: { repo: 'example/blog', number: 56 } }),
     pane('merged', '#53 blog', 'shell', 'me@subpc', '~/apps/blog-worktrees/issue-53', { attach: true, tmux: 'blog-issue-53', issue: { repo: 'example/blog', number: 53 } }),
     pane('review', '#61 booking', 'shell', 'me@subpc', '~/apps/booking-worktrees/issue-61', { attach: true, tmux: 'booking-issue-61', issue: { repo: 'example/booking', number: 61 } }),
-    pane('busy', 'tools · Claude Code', 'claude', 'me@subpc', '~/apps/tools', { repo: 'example/tools' , tmux: 'toban-claude-4d5e6f' }),
+    pane('busy', 'tools · Claude Code', 'claude', 'me@subpc', '~/apps/tools', { repo: 'example/tools', tmux: 'toban-claude-4d5e6f' }),
     pane('done', 'booking · Codex', 'codex', '', 'D:\\work\\booking', { model: 'gpt-6.3-astra' }),
     pane('idle', 'tools · Gemini', 'gemini', '', 'D:\\work\\tools'),
-    pane('deepseek', 'blog · DeepSeek', 'deepseek', 'me@subpc', '~/apps/blog', { repo: 'example/blog', model: 'deepseek-v4-pro' , tmux: 'toban-deepseek-7a8b9c' }),
-    pane('missing', 'docs · Gemini', 'gemini', 'me@subpc', '~/apps/docs', { repo: 'example/docs' , tmux: 'toban-gemini-0d1e2f' }),
+    pane('deepseek', 'blog · DeepSeek', 'deepseek', 'me@subpc', '~/apps/blog', { repo: 'example/blog', model: 'deepseek-v4-pro', tmux: 'toban-deepseek-7a8b9c' }),
+    pane('missing', 'docs · Gemini', 'gemini', 'me@subpc', '~/apps/docs', { repo: 'example/docs', tmux: 'toban-gemini-0d1e2f' }),
     pane('stop', '画像の一括変換', 'custom', '', 'D:\\work\\images'),
   ];
   const script = {
