@@ -1031,12 +1031,13 @@ async function saveFiles(pane, files) {
   for (const f of files) paths.push(await bridge.saveFile(pane, f.name, new Uint8Array(await f.arrayBuffer())));
   return paths.join(' ');
 }
-function toast(v, text, bad) {
+// brief: 時間がたったら消す
+function toast(v, text, bad, brief = bad) {
   v.toast?.remove(); clearTimeout(v.toastTimer);
   if (!text) return;
   v.toast = el('p', { className: bad ? 'toast bad' : 'toast', textContent: text, role: bad ? 'alert' : 'status' });
   v.root.append(v.toast);
-  if (bad) v.toastTimer = setTimeout(() => toast(v), 8000);
+  if (brief) v.toastTimer = setTimeout(() => toast(v), 8000);
 }
 async function pasteFiles(v, files) {
   if (!v.running) return;
@@ -1215,19 +1216,22 @@ $('#dlg-keys').addEventListener('close', () => {
   if (v?.reading) v.reading.bar.focus();
 });
 function shortcut(e) {
-  if (e.isComposing || !e.ctrlKey || e.altKey) return false;
-  if (e.shiftKey) {
-    const f = { KeyN: openNew, KeyB: toggleCast, KeyD: toggleDeck, KeyH: toggleReading, Slash: showKeys }[e.code];
-    if (f) { if (!(e.repeat && f === toggleReading)) f(); return true; }
-  }
-  // 切り替えは開いているものだけを、右の一覧の並び順で
-  if (e.key === 'Tab' && state.panes.length) {
-    const list = orderedPanes(), i = list.findIndex((p) => p.id === focused), n = list.length;
-    focusPane(list[(i + (e.shiftKey ? n - 1 : 1) + n) % n].id); return true;
-  }
-  if (!e.shiftKey && /^Digit[1-9]$/.test(e.code)) { const p = orderedPanes()[Number(e.code[5]) - 1]; if (p) focusPane(p.id); return true; }
-  return false;
+  const act = !e.isComposing && appKey({ code: e.code, ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey });
+  if (!act) return false;
+  runAppKey(act, e.repeat); return true;
 }
+// 何かを動かしたら true
+function runAppKey(act, repeat) {
+  const f = { new: openNew, cast: toggleCast, deck: toggleDeck, read: toggleReading, keys: showKeys }[act];
+  if (f) { if (repeat) return false; f(); return true; } // 押しっぱなしで開閉を繰り返さない
+  // 切り替えは開いているものだけを、右の一覧の並び順で
+  const list = orderedPanes(), n = list.length, i = list.findIndex((p) => p.id === focused);
+  const p = typeof act === 'number' ? list[act - 1] : list[(i + (act === 'prev' ? n - 1 : 1) + n) % n];
+  if (!p) return false;
+  focusPane(p.id); return true;
+}
+// IssueDeck の中で押されたもの。入力の行き先は枠に残っているので、動かしたときだけ Toban に戻す
+bridge.onAppKey((act, repeat) => { if (!document.querySelector('dialog[open]') && runAppKey(act, repeat)) bridge.focusApp(); });
 window.addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
   if (e.repeat && e.code === heldKey) { e.preventDefault(); e.stopPropagation(); return; }
@@ -1245,6 +1249,12 @@ function keyInTerm(e, v) {
   if (e.ctrlKey && !e.altKey && e.code === 'KeyV') {
     if (e.shiftKey) { e.preventDefault(); bridge.paste(); }
     return false; // Ctrl+V はブラウザ標準の貼り付けに任せる
+  }
+  // 続けて届くとエージェントが終了する。履歴の半画面送りと同じキーで押し間違えやすいので、AI の画面では送らない（文字の判定は xterm と同じ keyCode）
+  if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.keyCode === 68 && isAgent(v)) {
+    e.preventDefault();
+    if (v.running) toast(v, 'Ctrl+D は、終了を防ぐため送りませんでした。止めるには「終了する」、履歴を読むには Ctrl+Shift+H を使ってください。', false, true);
+    return false;
   }
   if (e.key === 'Enter' && e.shiftKey && !e.isComposing) { e.preventDefault(); if (v.running) bridge.write(v.pane.id, '\n'); return false; }
   return true;

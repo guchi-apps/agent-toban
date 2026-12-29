@@ -338,6 +338,15 @@ test('接続先の履歴は、名前を検査し、読むだけのコマンド�
   assert.deepEqual(parseHistory('1\na\n\n\x1b[31mb\x1b[0m\n\x1b[39m  \n\n'), { full: true, lines: ['a', '', '\x1b[31mb\x1b[0m'] });
 });
 
+test('アプリ全体のショートカットを見分ける', () => {
+  const { appKey } = require('../src/reader');
+  const k = (code, more) => appKey({ code, ctrl: true, ...more }), shift = { shift: true };
+  assert.deepEqual(['KeyN', 'KeyB', 'KeyD', 'KeyH', 'Slash', 'Tab'].map((c) => k(c, shift)), ['new', 'cast', 'deck', 'read', 'keys', 'prev']);
+  assert.deepEqual(['Tab', 'Digit1', 'Digit9'].map((c) => k(c)), ['next', 1, 9]);
+  // エージェントや IssueDeck に届けるもの
+  for (const [c, more] of [['KeyD'], ['KeyB'], ['KeyC'], ['Digit0'], ['KeyC', shift], ['KeyV', shift], ['Digit1', shift], ['KeyD', { ...shift, alt: true }], ['KeyD', { ctrl: false, ...shift }]]) assert.equal(k(c, more), null);
+});
+
 test('履歴を読むモードのキーを動きにする', () => {
   const { readKey, readLines } = require('../src/reader');
   const k = (key, more, prev) => readKey({ key, ...more }, prev);

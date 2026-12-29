@@ -130,6 +130,13 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('入力が届く', async () => /GOT:hello/.test(await text(page, 0)));
     await until('待機中になる', async () => (await status(page, 0)) === 'idle');
 
+    // Ctrl+D は届けず、案内だけ出す（偽の claude は、届くと終了する）
+    await page.keyboard.press('Control+D'); await page.keyboard.press('Control+D');
+    await until('Ctrl+D の案内が出る', async () => /送りませんでした/.test(await page.locator('.pane').nth(0).locator('.toast').innerText()));
+    await page.keyboard.type('alive'); await page.keyboard.press('Enter');
+    await until('Ctrl+D で終了しない', async () => /GOT:alive/.test(await text(page, 0)));
+    await until('Ctrl+D の案内が消える', async () => (await page.locator('.pane').nth(0).locator('.toast').count()) === 0);
+
     // 計画カード: 会話ログの計画と、画面の選択肢がボタンで出る。押すと番号が端末に届く
     await page.keyboard.type('plan'); await page.keyboard.press('Enter');
     const card = page.locator('.pane').nth(0).locator('.card');
@@ -382,6 +389,13 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('接続先でも戻る', async () => (await page.locator('.reader, .past').count()) === 0);
     await page.keyboard.type('back'); await page.keyboard.press('Enter');
     await until('接続先でも戻ると入力できる', async () => /GOT:back/.test(await text(page, 6)));
+    // 一覧から開いた画面は種類が「ターミナル」なので、作業した形跡から AI と見分けて Ctrl+D を止める
+    await page.keyboard.type('go'); await page.keyboard.press('Enter');
+    await until('接続先で作業中になる', async () => (await status(page, 6)) === 'busy');
+    await until('接続先の作業が終わる', async () => /作業が終わりました/.test(await text(page, 6)));
+    await page.keyboard.press('Control+D'); await page.keyboard.press('Control+D');
+    await page.keyboard.type('alive'); await page.keyboard.press('Enter');
+    await until('接続先でも Ctrl+D で終了しない', async () => /GOT:alive/.test(await text(page, 6)));
     // 色付きの長い履歴（1MiB超）も読める。別の画面へ行って戻っても、キーは送られない
     await page.keyboard.type('big'); await page.keyboard.press('Enter');
     await until('色付きの長い出力', async () => /BIG-END/.test(await text(page, 6)));
@@ -478,6 +492,20 @@ const copyImage = (page) => page.evaluate(async () => {
     await page.keyboard.press('Control+Shift+B');
     await until('まとめて指示で IssueDeck が閉じる', async () => (await deckClosed()) && await page.locator('#cast').isVisible());
     await page.keyboard.press('Control+Shift+B');
+    await page.keyboard.press('Control+Shift+D'); await until('開き直す', async () => (await deckView()).visible);
+    // 枠の中に焦点があっても、アプリ全体のショートカットは効く。閉じたら入力は端末に戻る
+    const pressInDeck = (keyCode, modifiers) => app.evaluate(({ BrowserWindow }, ev) => {
+      const wc = BrowserWindow.getAllWindows()[0].contentView.children[0].webContents;
+      wc.focus(); for (const type of ['keyDown', 'keyUp']) wc.sendInputEvent({ type, ...ev });
+    }, { keyCode, modifiers });
+    const appFocused = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.isFocused());
+    await pressInDeck('9', ['control']); await sleep(300);
+    assert.equal((await deckView()).visible, true); assert.equal(await appFocused(), false); console.log('ok 行き先の無い番号では、入力は枠に残る');
+    await pressInDeck('D', ['control', 'shift']);
+    await until('枠の中の Ctrl+Shift+D で閉じる', deckClosed);
+    await until('入力が Toban に戻る', appFocused);
+    await page.keyboard.type('from-deck'); await page.keyboard.press('Enter');
+    await until('続けて打つと端末に届く', async () => /GOT:from-deck/.test(await text(page, 0)));
     await page.keyboard.press('Control+Shift+D'); await until('開き直す', async () => (await deckView()).visible);
     await page.click('#deck-close');
     await until('枠を閉じると消える', async () => !(await deckView()).visible && await page.locator('#deck').isHidden());
