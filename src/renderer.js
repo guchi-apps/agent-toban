@@ -1,5 +1,5 @@
 'use strict';
-/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, AGENTS, turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo, fileTarget, findPaths, imageType, readKey, readLines, bridge */
+/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, AGENTS, usableModel, turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo, fileTarget, findPaths, imageType, readKey, readLines, bridge */
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const STATUS = { starting: '起動中', busy: '作業中', waiting: '確認待ち', ask: '指示待ち', review: 'レビュー中', merged: '完了', idle: '待機中', stopped: '停止', failed: '失敗' };
@@ -262,7 +262,11 @@ const lookingAt = (v) => focused === v.pane.id && document.hasFocus();
 function alertUser(v, what) { if (!lookingAt(v)) bridge.notify(v.pane.id, v.pane.title, `${v.pane.title}${what}`); }
 
 // 接続先の一覧で、失敗して画面だけが残っていると分かったレビュー
-const failedRemote = (p) => p.place === 'ssh' && !!remote.get(p.host)?.sessions?.some((s) => s.name === p.tmux && s.failed);
+// 一覧の取得に失敗している間は、最後に取れた一覧で判定する（表示が外れて、復旧後にもう一度通知しないように）
+const failedRemote = (p) => {
+  const r = p.place === 'ssh' && remote.get(p.host);
+  return !!r && !!(r.sessions || r.last)?.some((s) => s.name === p.tmux && s.failed);
+};
 
 function tick() {
   const now = Date.now();
@@ -384,7 +388,7 @@ function setModel(v, m) {
 }
 const sessionOf = (p) => (p.place === 'ssh' ? remote.get(p.host)?.sessions?.find((s) => s.name === p.tmux) : null);
 // 実際に使っているモデルが分からなければ、追加するときに指定した名前を出す
-const askedModel = (p) => (AGENTS[p.agent].retired?.includes(p.model) ? '' : p.model); // 今は通じない名前は起動に使われない
+const askedModel = (p) => usableModel(p.agent, p.model); // 起動に使われない名前は出さない
 const modelOf = (v) => modelLabel(v.used || sessionOf(v.pane)?.model || askedModel(v.pane));
 // 接続先の名札の色。このPCは灰色のまま、接続先は登録順に色を分ける
 const toneOf = (host) => { const i = state.hosts.findIndex((h) => h.target === host); return i < 0 ? '' : ` tone${i % 4}`; };
@@ -636,7 +640,7 @@ async function refreshHost(target) {
   remote.set(target, cur);
   const res = await bridge.listRemote(target);
   if (cur.stale) { cur.loading = false; return refreshHost(target); }
-  remote.set(target, res);
+  remote.set(target, res.sessions ? res : { ...res, last: cur.sessions || cur.last });
   if (res.sessions) closeGone(target, res.sessions);
   for (const s of res.sessions || []) {
     for (const p of state.panes) if (p.place === 'ssh' && p.host === target && p.tmux === s.name) { setRepo(p, s.repo); setTopic(p, s.topic); const v = views.get(p.id); if (v) setModel(v, s.model); }
