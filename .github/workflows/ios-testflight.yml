@@ -6,7 +6,7 @@ name: iOS TestFlight
 # 署名はクラウド署名（App Store Connect の API キー）。署名済みのファイルは artifact に載せない
 on:
   push:
-    branches: [main, issue-93] # 一時: 配布の試行
+    branches: [main]
   workflow_dispatch:
 
 permissions:
