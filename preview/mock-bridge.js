@@ -61,7 +61,7 @@
     listRepos: async (h) => (h === 'me@macmini' ? { reason: 'auth', error: 'To get started with GitHub CLI, please run:  gh auth login' } : { repos }),
     load: async () => ({
       home: 'C:\\Users\\me', workRoot: 'C:\\Users\\me\\agent-work', sep: '\\', version: '1.2.3', update: { state: empty ? 'latest' : 'ready', version: '1.3.0' },
-      data: { hosts: [{ name: 'サブPC', target: 'me@subpc' }, { name: 'Mac mini', target: 'me@macmini' }], panes: empty ? [] : panes, columns: 0, fontSize: 13, recent: [{ place: 'local', dir: 'D:\\work\\kakeibo' }], recentRepos: ['example/blog'], lastNew: { options: { claude: { model: 'opus', effort: 'high' } } }, issueDeckUrl: 'https://issuedeck.example.com' },
+      data: { hosts: [{ name: 'サブPC', target: 'me@subpc' }, { name: 'Mac mini', target: 'me@macmini' }], panes: empty ? [] : panes, stars: empty ? [] : ['me@subpc|booking-issue-61', 'me@subpc|tools-issue-80'], columns: 0, fontSize: 13, recent: [{ place: 'local', dir: 'D:\\work\\kakeibo' }], recentRepos: ['example/blog'], lastNew: { options: { claude: { model: 'opus', effort: 'high' } } }, issueDeckUrl: 'https://issuedeck.example.com' },
     }),
     readFile: async (_p, file) => ({ path: file, data: new TextEncoder().encode(chart) }), saveAs: async (name) => `C:\\Users\\me\\Downloads\\${name}`,
     save: async () => {}, resize() {}, copy() {}, paste() {},
