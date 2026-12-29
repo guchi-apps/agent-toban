@@ -1,4 +1,4 @@
-# Agent Toban
+# Agent Pit
 
 複数の AI エージェントを並べて動かす Windows デスクトップアプリ（Electron・素の JavaScript）。使い方は README.md。
 

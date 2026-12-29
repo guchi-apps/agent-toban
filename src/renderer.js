@@ -29,7 +29,7 @@ const placeText = (p) => (p.place === 'ssh' ? hostName(p.host) + (p.dir ? `  ${p
 // このアプリで始めたものは、好きなときに終了してよいので印を付けない
 const ORIGIN = {
   deck: { label: 'IssueDeck で開始', path: 'M5 2.5h8.5V11M2.5 5H11v8.5H2.5z', warn: 'IssueDeck の作業が途中で止まるかもしれません。' },
-  other: { label: '当番の外で開始', path: 'M3 4l4 4-4 4M9 12.5h4.5', warn: '当番の外で始めたものです。作業中の処理は中断されます。' },
+  other: { label: 'Pit の外で開始', path: 'M3 4l4 4-4 4M9 12.5h4.5', warn: 'Pit の外で始めたものです。作業中の処理は中断されます。' },
 };
 const svg = (tag, attrs = {}, ...kids) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); n.append(...kids); return n; };
 function originIcon(x) {
@@ -952,7 +952,7 @@ $('#cast').onsubmit = async (e) => {
 };
 
 /* ---------- IssueDeck の枠 ----------
- * 中身は main 側の WebContentsView で、Toban の画面より手前に描かれる。
+ * 中身は main 側の WebContentsView で、アプリの画面より手前に描かれる。
  * 枠（#deck-body）の位置と大きさを送って重ね、ダイアログを開いている間は隠す */
 const deckRoot = () => String(state.issueDeckUrl || '').replace(/\/+$/, '');
 function deckLayout() {
@@ -1246,7 +1246,7 @@ function runAppKey(act, repeat) {
   if (!p) return false;
   focusPane(p.id); return true;
 }
-// IssueDeck の中で押されたもの。入力の行き先は枠に残っているので、動かしたときだけ Toban に戻す
+// IssueDeck の中で押されたもの。入力の行き先は枠に残っているので、動かしたときだけアプリに戻す
 bridge.onAppKey((act, repeat) => { if (!document.querySelector('dialog[open]') && runAppKey(act, repeat)) bridge.focusApp(); });
 window.addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
@@ -1307,7 +1307,7 @@ $('#resizer').addEventListener('pointerdown', (e) => {
 let version = '';
 function drawUpdate(u) {
   const text = { checking: '確認しています…', latest: '最新です', error: '更新を確認できません', downloading: `取得中 ${u.percent || 0}%`, ready: '更新の準備ができました' }[u.state];
-  $('#ver-name').textContent = `Agent Toban ${version}`;
+  $('#ver-name').textContent = `Agent Pit ${version}`;
   $('#ver-text').textContent = text || '';
   $('#ver-check').hidden = ['checking', 'downloading', 'ready'].includes(u.state);
   $('#update').hidden = u.state !== 'ready';

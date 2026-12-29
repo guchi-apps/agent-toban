@@ -53,7 +53,7 @@ struct SessionList: View {
         }
         .scrollContentBackground(.hidden)
         .background(screenBackground)
-        .navigationTitle("Agent Toban")
+        .navigationTitle("Agent Pit")
         .toolbar {
             Button { settings = true } label: { Image(systemName: "gearshape") }
                 .accessibilityLabel("設定")

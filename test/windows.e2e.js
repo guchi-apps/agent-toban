@@ -5,17 +5,19 @@
 const { _electron } = require('playwright');
 const { spawnSync, execFileSync } = require('node:child_process');
 const assert = require('node:assert'), fs = require('node:fs'), http = require('node:http'), os = require('node:os'), path = require('node:path');
-if (process.platform !== 'win32' || !process.env.CI) { console.error('WindowsのCI専用です（既存のAgent Tobanを上書きするため）'); process.exit(1); }
+if (process.platform !== 'win32' || !process.env.CI) { console.error('WindowsのCI専用です（既存のAgent Pitを上書きするため）'); process.exit(1); }
 
 const root = path.join(__dirname, '..'), programs = path.join(process.env.LOCALAPPDATA, 'Programs');
-const home = path.join(programs, 'agent-toban'), exe = path.join(home, 'Agent Toban.exe');
+const home = path.join(programs, 'agent-toban'), exe = path.join(home, 'Agent Pit.exe');
+const oldExe = path.join(home, 'Agent Toban.exe'); // 改名前の版
+const startMenu = path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-')), bin = path.join(tmp, 'bin'), proj = path.join(tmp, 'my app');
 const shots = path.join(root, 'shots');
 for (const d of [bin, proj, shots]) fs.mkdirSync(d, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (what, f, ms = 30000) => { const t = Date.now(); let last; for (;;) { try { if (await f()) { console.log('ok', what); return; } } catch (e) { last = e; } if (Date.now() - t > ms) throw new Error(`時間切れ: ${what} ${last ? last.message : ''}`); await sleep(250); } };
 const installed = () => JSON.parse(fs.readFileSync(path.join(home, 'resources', 'app', 'package.json'), 'utf8')).version;
-const running = () => execFileSync('tasklist', ['/FI', 'IMAGENAME eq Agent Toban.exe', '/NH']).toString().includes('Agent Toban.exe');
+const running = () => execFileSync('tasklist', ['/FI', 'IMAGENAME eq Agent Pit.exe', '/NH']).toString().includes('Agent Pit.exe');
 
 // 偽の claude。npm で入れたときと同じ .cmd 形式
 fs.writeFileSync(path.join(bin, 'fake.js'), `
@@ -25,8 +27,8 @@ rl.on('line', (l) => { if (l.includes('ask')) console.log('Do you want to procee
 `);
 fs.writeFileSync(path.join(bin, 'claude.cmd'), `@echo off\r\n"${process.execPath}" "${path.join(bin, 'fake.js')}" %*\r\n`);
 
-const open = async () => {
-  const app = await _electron.launch({ executablePath: exe, env: { ...process.env, PATH: `${bin};${process.env.PATH}`, AGENT_TOBAN_NO_CONFIRM: '1' }, timeout: 60000 });
+const open = async (executablePath = exe) => {
+  const app = await _electron.launch({ executablePath, env: { ...process.env, PATH: `${bin};${process.env.PATH}`, AGENT_TOBAN_NO_CONFIRM: '1' }, timeout: 60000 });
   app.process().stderr.on('data', (d) => process.stderr.write(d));
   const page = await app.firstWindow();
   page.on('pageerror', (e) => { console.error('PAGEERROR', e); process.exitCode = 1; });
@@ -45,15 +47,24 @@ const add = async (page, agent, _title, command) => {
 };
 
 (async () => {
-  const setup = (d) => path.join(root, d, fs.readdirSync(path.join(root, d)).find((f) => /^Agent-Toban-Setup-.*\.exe$/.test(f)));
+  const setup = (d) => path.join(root, d, fs.readdirSync(path.join(root, d)).find((f) => /^Agent-(Pit|Toban)-Setup-.*\.exe$/.test(f)));
   const next = JSON.parse(fs.readFileSync(path.join(root, 'dist-next', 'version.json'), 'utf8')).version;
   // zip で配っていた版が残っている状態から始める
   for (const [d, e] of [['AgentToban', 'AgentToban.exe'], ['AgentDeck', 'AgentDeck.exe']]) { fs.mkdirSync(path.join(programs, d), { recursive: true }); fs.writeFileSync(path.join(programs, d, e), 'x'); }
   const oldConf = path.join(process.env.APPDATA, 'Agent Deck'); fs.mkdirSync(oldConf, { recursive: true });
   fs.writeFileSync(path.join(oldConf, 'deck.json'), JSON.stringify({ hosts: [], fontSize: 14 }));
 
+  // 改名前の版を入れて一度使い（設定が保存される）、その上に今回の版を入れる
+  assert.equal(spawnSync(setup('dist-old'), ['/S']).status, 0);
+  await until('改名前の版が入る', () => fs.existsSync(oldExe));
+  const conf = path.join(process.env.APPDATA, 'Agent Toban', 'settings.json');
+  const before = await open(oldExe);
+  await until('改名前の版が設定を保存する', () => fs.existsSync(conf));
+  await before.app.close();
+
   assert.equal(spawnSync(setup('dist'), ['/S']).status, 0);
-  await until('インストールできる', () => fs.existsSync(exe) && installed() === require('../package.json').version);
+  await until('上書きで入る', () => fs.existsSync(exe) && !fs.existsSync(oldExe));
+  await until('ショートカットが新しい名前だけになる', () => fs.existsSync(path.join(startMenu, 'Agent Pit.lnk')) && !fs.existsSync(path.join(startMenu, 'Agent Toban.lnk')));
   await until('zip版の本体が片付く', () => !fs.existsSync(path.join(programs, 'AgentToban')) && !fs.existsSync(path.join(programs, 'AgentDeck')));
 
   // 更新の取得先だけを手元のサーバーに差し替える
@@ -91,14 +102,15 @@ const add = async (page, agent, _title, command) => {
     await until('更新が入る', () => installed() === next, 120000);
     await until('更新後に自動で開き直す', () => running(), 60000);
     await sleep(3000);
-    spawnSync('taskkill', ['/F', '/T', '/IM', 'Agent Toban.exe']);
+    spawnSync('taskkill', ['/F', '/T', '/IM', 'Agent Pit.exe']);
     await until('終了を待つ', () => !running());
 
     ({ app, page } = await open());
     await until('新しい版が表示される', async () => (await page.locator('#ver-name').innerText()).endsWith(next));
     await until('開いていたペインが戻る', async () => (await page.locator('.pane').count()) === 2);
-    const saved = JSON.parse(fs.readFileSync(path.join(process.env.APPDATA, 'Agent Toban', 'settings.json'), 'utf8'));
+    const saved = JSON.parse(fs.readFileSync(conf, 'utf8'));
     assert.equal(saved.fontSize, 14); console.log('ok 旧名の設定を引き継ぐ');
+    assert.ok(!fs.existsSync(path.join(process.env.APPDATA, 'Agent Pit'))); console.log('ok 保存先が分かれない');
     await until('同じ会話を再開', async () => (await flat(page, 0)).includes(`--resume${saved.panes[0].sessionId}`));
   } catch (e) {
     console.error(e); process.exitCode = 1;
@@ -106,7 +118,7 @@ const add = async (page, agent, _title, command) => {
     console.error(await page.locator('body').innerText().catch(() => ''));
   } finally {
     await Promise.race([app.close().catch(() => {}), sleep(5000)]);
-    spawnSync('taskkill', ['/F', '/T', '/IM', 'Agent Toban.exe']); server.close();
+    spawnSync('taskkill', ['/F', '/T', '/IM', 'Agent Pit.exe']); server.close();
   }
   process.exit();
 })().catch((e) => { console.error(e); process.exit(1); });
