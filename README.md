@@ -21,7 +21,7 @@
 
 Claude Code・Codex・Gemini・DeepSeek は、起動するときのモデルを指定できる。Claude Code と Codex はエフォート（考える深さ）も選べる。
 
-- どちらも「指定しない」なら、各エージェント側の設定のまま起動する。モデルは一覧から選ぶ（Claude Code は世代まで指定する。新しい世代はアプリの更新で一覧に足す）
+- どちらも「指定しない」なら、各エージェント側の設定のまま起動する（DeepSeek は除く。下の「DeepSeek を使う準備」）。モデルは一覧から選ぶ（Claude Code は世代まで指定する。新しい世代はアプリの更新で一覧に足す）
 - 指定は種類ごとに覚えておき、次に追加するときの初期値にする。ペインの場所の表示に触れると、起動時の指定が出る
 - このPCのエージェントは、続きから開くときも同じ指定で起動する。途中でエージェントの中から変えたモデルは引き継がない
 - SSH 接続先で起動に失敗したとき（コマンドが無い・10秒以内にエラーで終わった）は、理由を画面に残す。Enter で閉じる
@@ -40,6 +40,7 @@ Gemini は [Antigravity CLI](https://antigravity.google/docs/install/)（`agy`�
 
 DeepSeek は、[公式の案内](https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code)のとおり Claude Code の接続先を替えて動かす。動かす場所に Claude Code を入れ、環境変数 `DEEPSEEK_API_KEY` に API キーを設定する（アプリには保存しない）。このPCで設定したら、アプリを開き直す。
 
+- モデルが「指定しない」でも、アプリがモデルとエフォートを決めて起動する。メインのモデルは `deepseek-flash[1m]`（一覧から選んだときは、その名前に `[1m]` を付ける。100万トークンまで使える指定）、サブエージェントなどの軽い処理は `deepseek-flash`、エフォートは常に `max`。起動時に環境変数（`ANTHROPIC_MODEL`・`CLAUDE_CODE_EFFORT_LEVEL` など）で渡すので、同じ名前の環境変数を自分で設定していても、アプリの値になる
 - **作業フォルダの内容は DeepSeek に送られる。** 非公開のリポジトリでも止めない
 - 個人の Claude の設定や会話が混ざらないよう、設定フォルダは専用（`~/.claude-deepseek`）を使い、Claude の認証情報は渡さない。ホームフォルダでは個人の設定が読まれてしまうため、起動しない
 
