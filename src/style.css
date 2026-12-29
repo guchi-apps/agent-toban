@@ -45,6 +45,7 @@ main { order: 1; display: flex; flex-direction: column; min-width: 0; min-height
 .pane header { display: flex; align-items: center; gap: 9px; padding: 8px 7px 8px 12px; background: var(--panel2); }
 .pane header .title { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pane header .where { flex: 1; min-width: 0; color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pane header .model { flex: none; max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: var(--r-sm); background: var(--raise); color: #b9c0cb; }
 .pane header .st { font-size: 12px; color: var(--dim); white-space: nowrap; }
 .pane header button { background: none; padding: 4px 8px; font-size: 12px; color: var(--dim); }
 .pane header button:hover { background: rgb(255 255 255 / .1); color: var(--ink); }
@@ -54,6 +55,7 @@ main { order: 1; display: flex; flex-direction: column; min-width: 0; min-height
 .pane[data-s=waiting] { border-color: var(--wait); box-shadow: 0 0 0 1px var(--wait); }
 .pane[data-s=waiting] header { background: var(--wait); color: #2a1d00; }
 .pane[data-s=waiting] header :is(.where, .st, button) { color: #50390a; }
+.pane[data-s=waiting] header .model { background: rgb(0 0 0 / .1); color: #2a1d00; }
 .pane[data-s=waiting] header button:hover { background: rgb(0 0 0 / .12); color: #2a1d00; }
 .pane[data-s=waiting] header button.end { color: #2a1d00; background: rgb(0 0 0 / .1); }
 .pane[data-s=waiting] header button.end:hover { background: rgb(0 0 0 / .2); }
@@ -133,7 +135,13 @@ h2 { font-size: 12px; font-weight: 700; color: var(--dim); margin: 0 0 3px 6px; 
 .list button.closed .name { color: var(--closed); }
 .list .num { color: var(--dim); margin-right: 6px; font-variant-numeric: tabular-nums; }
 .list .meta { grid-column: 2; display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 11px; color: var(--dim); }
-.list .dev { border: 1px solid #3d4552; border-radius: var(--r-sm); padding: 0 5px; line-height: 16px; color: #b9c0cb; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list .dev { border: 1px solid #3d4552; border-radius: var(--r-sm); padding: 0 5px; line-height: 16px; color: #b9c0cb; flex: none; max-width: 10em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 接続先ごとの色。目立たせず、琥珀色（確認待ち）と赤（停止）には寄せない */
+.list .dev.tone0 { color: #a3bbd9; border-color: #3a4d68; background: #1a2330; }
+.list .dev.tone1 { color: #a9c9b4; border-color: #3b5547; background: #19251f; }
+.list .dev.tone2 { color: #c2b5d9; border-color: #4e4468; background: #221d2e; }
+.list .dev.tone3 { color: #d4b4c2; border-color: #5e4350; background: #2a1d24; }
+.list .model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list button[aria-current=true] .dev { border-color: #6b7486; color: var(--ink); }
 .list .st { flex: none; }
 .list [data-s=waiting] .st { color: var(--wait); font-weight: 700; }

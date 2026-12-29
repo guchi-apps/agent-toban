@@ -1,10 +1,10 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
-const { parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, endSessionScript, issueTitleScript, limiter, remoteReadCommand } = require('../src/spec');
+const { parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, endSessionScript, issueTitleScript, limiter, remoteReadCommand, transcriptModel } = require('../src/spec');
 const { fileTarget, findPaths, imageType } = require('../src/links');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
-const { classify, choices, confirmText, agentTitle } = require('../src/classify');
+const { classify, choices, confirmText, agentTitle, modelLabel } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
 
 // 起動コマンドは sh -c の中で tmux を呼ぶので、偽物はシェル関数ではなく実行ファイルにする
@@ -342,4 +342,30 @@ test('接続先のファイルは、絶対パスと中身を出し、無い・�
     assert.match(remoteReadCommand('./r.txt', { tmux: 'a', dir: '~' }), /pane_current_path/);
     assert.throws(() => remoteReadCommand('relative'));
   } finally { fs.rmSync(h, { recursive: true, force: true }); }
+});
+
+test('モデル名を画面に出す形にする', () => {
+  for (const [id, label] of [['claude-opus-5-5', 'Claude Opus 5.5'], ['claude-haiku-4-5-20251001', 'Claude Haiku 4.5'], ['claude-3-5-sonnet-20241022', 'Claude Sonnet 3.5'], ['claude-opus-4-20250514', 'Claude Opus 4'],
+    ['opus[1m]', 'Claude Opus'], ['claude-opus-5-5[1m]', 'Claude Opus 5.5'], ['gpt-6.3-astra', 'gpt-6.3-astra'], [undefined, '']]) assert.equal(modelLabel(id), label);
+});
+
+const reply = (model, more) => JSON.stringify({ type: 'assistant', ...more, message: { model, role: 'assistant', content: [] } });
+test('会話ログから、本体が最後に応答したモデルを取り出す', () => {
+  const log = ['切れた行', reply('claude-sonnet-5-6'), reply('claude-opus-5-6'), reply('claude-haiku-5-5', { isSidechain: true }), reply('<synthetic>')].join('\n');
+  assert.equal(transcriptModel(log), 'claude-opus-5-6');
+  assert.equal(transcriptModel(''), '');
+});
+
+test('接続先の一覧で、セッションごとのモデルを読む', { skip: process.platform === 'win32' }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-model-'));
+  const id = '11111111-2222-3333-4444-555555555555';
+  fs.mkdirSync(path.join(home, 'sessions'));
+  fs.mkdirSync(path.join(home, 'projects', 'p'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'sessions', '1.json'), JSON.stringify({ pid: 1, sessionId: id, bridgeSessionId: 'x', tmux: 'work:@1.%1' }));
+  // 端末に書かれた形に合わせ、message は model が先頭
+  fs.writeFileSync(path.join(home, 'projects', 'p', `${id}.jsonl`), Buffer.concat([Buffer.from([0x81, 0x82, 0x0a]), Buffer.from([reply('claude-opus-5-5'), reply('claude-haiku-5-5', { isSidechain: true }), reply('<synthetic>')].join('\n'))])); // 先頭は文字の途中で切れた行
+  const stub = 'tmux() { case "$*" in *list-sessions*) printf "work|1|/w\\nother|2|/o\\n" ;; *capture-pane*) echo screen ;; esac; }';
+  const list = parseSessions(execFileSync('sh', ['-c', `${stub}\n${LIST_SCRIPT}`], { env: { ...process.env, CLAUDE_CONFIG_DIR: home } }).toString());
+  fs.rmSync(home, { recursive: true, force: true });
+  assert.deepEqual(list.map((s) => [s.name, s.model, s.tail]), [['work', 'claude-opus-5-5', ['screen']], ['other', undefined, ['screen']]]);
 });
