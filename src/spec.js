@@ -6,8 +6,10 @@ const TMUX_RE = /^[^:.\x00-\x1f'"]+$/;
 const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // ssh の非ログインシェルでは Homebrew 等に PATH が通らないため補う
 // 端末内のリンク（OSC 8）は、対応していると伝えないと tmux が落とす。-T の無い古い tmux には付けない
+// このコマンドを読むのは接続先のログインシェル（fish などもある）なので、判定は sh に任せる。
+// 引用符の中に ' と \ を書かない（シェルごとに解釈が違う）。末尾の "toban" は sh の $0 で、続く引数が tmux に渡る
 const TMUX_PATH = 'PATH=$PATH:/opt/homebrew/bin:/usr/local/bin';
-const TMUX = `${TMUX_PATH} tmux -u $(${TMUX_PATH} tmux -T hyperlinks -V >/dev/null 2>&1 && echo -Thyperlinks)`;
+const TMUX = `sh -c '${TMUX_PATH}; tmux -T hyperlinks -V >/dev/null 2>&1 && exec tmux -u -Thyperlinks "$@"; exec tmux -u "$@"' toban`;
 
 const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
