@@ -44,7 +44,7 @@ function world(t) {
     git(h, dir, 'add', '.'); git(h, dir, 'commit', '-qm', 'init'); git(h, dir, 'push', '-q', 'origin', 'main'); git(h, dir, 'remote', 'set-head', 'origin', 'main');
     if (branch !== 'main') git(h, dir, 'checkout', '-q', '-b', branch);
     put('a.txt', 'two\n'); git(h, dir, 'commit', '-qam', '手元のコミット');
-    put('a.txt', 'three\n'); put("sub/it's 新規.txt", 'new\n'); put('.env', 'SECRET\n'); fs.rmSync(path.join(dir, 'gone.txt'));
+    put('a.txt', 'three\n'); put("sub/it's 新規.txt", 'new\n'); put('.env', 'SECRET\n'); put('sub/.env', 'forced\n'); git(h, dir, 'add', '-f', 'sub/.env'); fs.rmSync(path.join(dir, 'gone.txt'));
     const kid = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 6e5)'], { stdio: 'ignore' }); kids.push(kid);
     const pane = isPc(h) ? { agent: 'claude', place: 'local', dir, sessionId: sid } : { agent: 'shell', attach: true, place: 'ssh', host: h, tmux: 'work', dir };
     const record = { pid: kid.pid, sessionId: sid, cwd: path.join(dir, 'sub'), kind: 'interactive', status, tmux: 'work:@1.%1' };
@@ -65,7 +65,7 @@ for (const [from, to] of [['local', 'pc2'], ['a', 'local'], ['local', 'a'], ['a'
     const before = w.git(from, s.dir, 'status', '--porcelain');
     const c = await check(src, dst, s.pane);
     assert.equal(c.error, undefined);
-    assert.deepEqual(c.moves, ['ここまでの会話', 'ブランチ issue-5', 'まだ push していないコミット 1件', 'コミットしていない変更 3件']);
+    assert.deepEqual(c.moves, ['ここまでの会話', 'ブランチ issue-5', 'まだ push していないコミット 1件', 'コミットしていない変更 4件']);
     assert.match(c.notes.join(), /\.env/);
     assert.ok(!fs.existsSync(path.join(w.homes[to], 'apps')) && !fs.existsSync(path.join(w.homes[to], 'agent-work')), '調べるだけでは何も作らない');
 
@@ -78,7 +78,8 @@ for (const [from, to] of [['local', 'pc2'], ['a', 'local'], ['local', 'a'], ['a'
     assert.equal(fs.readFileSync(path.join(top, 'a.txt'), 'utf8'), 'three\n');
     assert.equal(fs.readFileSync(path.join(cwd, "it's 新規.txt"), 'utf8'), 'new\n');
     assert.ok(!fs.existsSync(path.join(top, '.env')), '無視しているファイルは移さない');
-    assert.equal(w.git(to, top, 'status', '--porcelain'), before); // 未コミットの変更のまま
+    assert.equal(fs.readFileSync(path.join(cwd, '.env'), 'utf8'), 'forced\n', '強制的に追加したものは移す');
+    assert.equal(w.git(to, top, 'status', '--porcelain'), before.replace(/^A .*\n/m, '')); // 未コミットの変更のまま
     assert.equal(w.git(to, top, 'log', '--format=%s'), '手元のコミット\ninit\n');
     assert.equal(w.git(to, top, 'symbolic-ref', '--short', 'HEAD').trim(), 'issue-5');
     // 会話は、止めるまでの分とサブエージェントの記録まで
@@ -86,6 +87,7 @@ for (const [from, to] of [['local', 'pc2'], ['a', 'local'], ['local', 'a'], ['a'
     assert.ok(fs.existsSync(path.join(path.dirname(logAt(w, to, cwd)), sid, 'subagents', 'x.jsonl')));
     // 元の作業フォルダは変えず、途中の印も残さない
     assert.equal(w.git(from, s.dir, 'status', '--porcelain'), before);
+    for (const h of [from, to]) assert.ok(!fs.readdirSync(path.join(w.homes[h], '.claude')).some((f) => f.startsWith('agent-pit')));
     for (const [h, d] of [[from, s.dir], [to, top]]) assert.equal(w.git(h, d, 'for-each-ref', 'refs/agent-pit'), '');
     assert.equal(w.git(from, s.dir, 'ls-remote', 'origin').match(/refs\/heads\//g).length, 1, 'GitHub へは送らない');
   });
@@ -141,6 +143,18 @@ test('準備の間に元が変わったら、止めずにやめて、移し先�
   assert.match(r.error, /元の作業が進みました/); assert.equal(r.back, undefined); assert.equal(stopped, false);
   assert.ok(!fs.existsSync(path.join(w.homes.local, 'agent-work', 'repos', 'blog-worktrees', 'toban-abcd1234')));
 });
+for (const to of ['local', 'b']) {
+  test(`失敗したら、移し先に前からある会話の記録を変えない（${to}）`, posix, async (t) => {
+    const w = world(t), s = w.source('a'), claude = path.join(w.homes[to], '.claude'), old = path.join(claude, 'projects', 'before');
+    fs.mkdirSync(old, { recursive: true }); fs.writeFileSync(path.join(old, `${sid}.jsonl`), '{"n":0}\n');
+    const files = () => fs.readdirSync(claude, { recursive: true }).sort(), before = files();
+    const run = (o) => move(w.place('a'), w.place(to), s.pane, { id: 'abcd1234', stop: s.stop, ...o });
+    assert.match((await run({ step: (m) => { if (/止めています/.test(m)) s.put('a.txt', 'changed\n'); } })).error, /元の作業が進みました/);
+    assert.deepEqual(files(), before);
+    assert.match((await run({ stop: async () => { await s.stop(); fs.rmSync(s.log); } })).error, /見つかりません/); // 止めた後の失敗
+    assert.deepEqual(files(), before); assert.equal(fs.readFileSync(path.join(old, `${sid}.jsonl`), 'utf8'), '{"n":0}\n');
+  });
+}
 for (const existing of [true, false]) {
   test(`失敗したら、移し先のブランチを元に戻す（前から${existing ? 'ある' : '無い'}とき）`, posix, async (t) => {
     const w = world(t), s = w.source('a'), src = w.place('a'), dst = w.place('local');

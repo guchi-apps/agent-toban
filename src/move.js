@@ -32,6 +32,7 @@ function run(file, args, { input, timeout = 10 * MINUTES, ...opts } = {}) {
 function localPlace({ workRoot, home = os.homedir(), env = process.env, platform = process.platform }) {
   const win = platform === 'win32', config = env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), projects = path.join(config, 'projects');
   const logs = (id) => (fs.existsSync(projects) ? fs.readdirSync(projects) : []).map((d) => path.join(projects, d)).filter((d) => fs.existsSync(path.join(d, `${id}.jsonl`)));
+  const stage = (key) => path.join(config, `agent-pit-move-${key}`);
   const mtime = (d, id) => fs.statSync(path.join(d, `${id}.jsonl`)).mtimeMs;
   return {
     ssh: false,
@@ -68,14 +69,23 @@ function localPlace({ workRoot, home = os.homedir(), env = process.env, platform
       if (!dir) throw new Error('会話の記録が見つかりません。');
       return run('tar', ['-cf', '-', `${id}.jsonl`, ...(fs.existsSync(path.join(dir, id)) ? [id] : [])], { cwd: dir });
     },
-    async unpack(id, cwd, data) {
-      const dir = path.join(projects, projectName(cwd));
+    // 送られてきた会話を仮の置き場に入れる。いまある会話の記録には触らない
+    async receive(id, key, data) {
+      const dir = stage(key);
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      // 前に移したときの古い写しがあると、同じ会話が2つになる。消さずに名前を変える
-      for (const d of logs(id)) if (d !== dir) fs.renameSync(path.join(d, `${id}.jsonl`), path.join(d, `${id}.jsonl.old-${Date.now()}`));
       await run('tar', ['-xf', '-'], { cwd: dir, input: data });
       if (!fs.existsSync(path.join(dir, `${id}.jsonl`))) throw new Error('会話の記録を書き込めませんでした。');
     },
+    // 仮の置き場から、作業フォルダ cwd の会話として置く。
+    // 前に移したときの古い写しがあると、同じ会話が2つになる。置けてから、消さずに名前を変える
+    async adopt(id, key, cwd) {
+      const dir = path.join(projects, projectName(cwd)), old = logs(id).filter((d) => d !== dir);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      if (fs.existsSync(path.join(stage(key), id))) fs.renameSync(path.join(stage(key), id), path.join(dir, id));
+      fs.renameSync(path.join(stage(key), `${id}.jsonl`), path.join(dir, `${id}.jsonl`));
+      for (const d of old) try { fs.renameSync(path.join(d, `${id}.jsonl`), path.join(d, `${id}.jsonl.old-${Date.now()}`)); } catch { /* 新しい方は置けているので続ける */ }
+    },
+    async discard(key) { fs.rmSync(stage(key), { recursive: true, force: true }); },
   };
 }
 
@@ -91,6 +101,7 @@ function sshPlace(host, { ssh }) {
   const CONFIG = 'c=${CLAUDE_CONFIG_DIR:-$HOME/.claude}';
   let home;
   const homeDir = () => (home ||= sh('printf %s "$HOME"').then(String).catch((e) => { home = null; throw e; }));
+  const stage = (key) => { if (!/^[0-9a-z]+$/.test(key)) throw new Error('移動の番号が正しくありません。'); return `agent-pit-move-${key}`; };
   const checkId = (id) => { if (!UUID_RE.test(id)) throw new Error('会話のIDが正しくありません。'); };
   return {
     ssh: true,
@@ -125,13 +136,20 @@ cd "$(dirname "$f")" || exit 1
 s=; [ -d ${id} ] && s=${id}
 COPYFILE_DISABLE=1 tar -cf - ${id}.jsonl $s`);
     },
-    unpack: (id, cwd, data) => {
+    receive: (id, key, data) => {
       checkId(id);
       return sh(`${CONFIG}
-umask 077; d="$c/projects/${projectName(cwd)}"; mkdir -p "$d" || exit 1
-for f in "$c"/projects/*/${id}.jsonl; do [ -e "$f" ] && [ "$(dirname "$f")" != "$d" ] && { mv "$f" "$f.old-$(date +%s)" || exit 1; }; done
-cd "$d" && tar -xf - && [ -e ${id}.jsonl ]`, data);
+umask 077; d="$c"/${stage(key)}; mkdir -p "$d" && cd "$d" && tar -xf - && [ -e ${id}.jsonl ]`, data);
     },
+    adopt: (id, key, cwd) => {
+      checkId(id);
+      return sh(`${CONFIG}
+umask 077; s="$c"/${stage(key)}; d="$c/projects/${projectName(cwd)}"; mkdir -p "$d" || exit 1
+[ ! -e "$s"/${id} ] || mv "$s"/${id} "$d"/${id} || exit 1
+mv "$s"/${id}.jsonl "$d"/${id}.jsonl || exit 1
+for f in "$c"/projects/*/${id}.jsonl; do [ -e "$f" ] && [ "$(dirname "$f")" != "$d" ] && mv "$f" "$f.old-$(date +%s)"; done; :`);
+    },
+    discard: (key) => sh(`${CONFIG}\nrm -rf "$c"/${stage(key)}`),
   };
 }
 
@@ -232,7 +250,8 @@ async function snapshot(src, s) {
   const index = `${await text(src.git(s.top, ['rev-parse', '--absolute-git-dir']))}/agent-pit-move.index`;
   const env = { GIT_INDEX_FILE: index };
   try {
-    await src.git(s.top, ['read-tree', 'HEAD'], { env });
+    // HEAD からではなく、いまのステージの内容から始める（無視の対象でも、強制的に追加したファイルを落とさないため）
+    await src.git(s.top, ['read-tree', await text(src.git(s.top, ['write-tree']))], { env });
     await src.git(s.top, ['add', '-A'], { env });
     return { head: await text(src.git(s.top, ['rev-parse', 'HEAD'])), branch: await tryText(src.git(s.top, ['symbolic-ref', '-q', '--short', 'HEAD'])), tree: await text(src.git(s.top, ['write-tree'], { env })) };
   } finally { await src.rm(index).catch(() => {}); }
@@ -250,7 +269,8 @@ async function waitGone(place, pid, ms) {
 // 移す。stop は元のエージェントを止める関数、step は進み具合を伝える関数。
 // 成功は { dir, sessionId }。失敗は { error }、元が止まった後なら { error, back: { dir, sessionId } }（元で続きから開くのに使う）
 async function move(src, dst, pane, { id, stop, step = () => {}, wait = 15000 }) {
-  let back, undo = [];
+  const undo = [];
+  let back;
   try {
     step('移す内容を確かめています…');
     const s = await inspect(src, pane), sid = s.session.sessionId;
@@ -292,9 +312,12 @@ async function move(src, dst, pane, { id, stop, step = () => {}, wait = 15000 })
     if (s.prefix) await dst.mkdir(cwd);
     const real = await dst.real(cwd);
 
+    const result = { dir: await dst.shown(cwd), sessionId: sid, repo: s.repo };
+
     // 元を止める前に会話も一度送り、読み書きできることを確かめておく
+    undo.push(() => dst.discard(id));
     step('会話を送っています…');
-    await dst.unpack(sid, real, await src.pack(sid));
+    await dst.receive(sid, id, await src.pack(sid));
 
     step('元のエージェントを止めています…');
     const now = findSession(await src.sessions(), pane, s.session.cwd);
@@ -302,9 +325,10 @@ async function move(src, dst, pane, { id, stop, step = () => {}, wait = 15000 })
     await stop();
     if (!(await waitGone(src, s.session.pid, wait))) throw new Error('元のエージェントが止まったことを確かめられませんでした。二重に動かないよう、移し先では開いていません。');
     back = { dir: s.session.cwd, sessionId: sid };
-    await dst.unpack(sid, real, await src.pack(sid)); // 止まるまでの分を含めて送り直す
-    undo = [];
-    return { dir: await dst.shown(cwd), sessionId: sid, repo: s.repo };
+    await dst.receive(sid, id, await src.pack(sid)); // 止まるまでの分を含めて送り直す
+    await dst.adopt(sid, id, real);
+    await dst.discard(id).catch(() => {});
+    return result;
   } catch (e) {
     for (const f of undo.reverse()) await f().catch(() => {});
     return { error: e.message, ...(back ? { back } : {}) };
