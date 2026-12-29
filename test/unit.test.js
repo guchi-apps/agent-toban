@@ -28,6 +28,7 @@ test('モデルとエフォートの指定を、種類ごとのオプション�
   assert.equal(cmd({ agent: 'codex', effort: 'low' }, { resume: true }), 'codex resume -c model_reasoning_effort=low');
   assert.equal(cmd({ agent: 'gemini', model: 'gemini-4-neon-high', effort: 'low' }), 'agy --model gemini-4-neon-high');
   assert.equal(cmd({ agent: 'gemini', model: 'pro' }, { resume: true }), 'agy --continue'); // 前の版で選んだ名前は使わない
+  assert.equal(cmd({ agent: 'gemini', model: 'gemini-2.5-pro' }), 'agy'); // 前の版で自由入力した、一覧に無い名前も使わない
   assert.equal(cmd({ agent: 'deepseek', sessionId: id, model: 'deepseek-v4-pro' }), `claude --session-id ${id}`); // モデルは環境変数で渡す
   assert.throws(() => cmd({ agent: 'toString' }), /不明なエージェント/);
   assert.equal(cmd({ agent: 'claude', model: 'opus[1m]' }), 'claude --model "opus[1m]"');

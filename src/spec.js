@@ -1,7 +1,7 @@
 'use strict';
 // ペインの設定から、実際に起動するコマンドを組み立てる（副作用なし・単体テスト対象）
 const { agentTitle } = require('./classify');
-const { AGENTS } = require('./agents');
+const { AGENTS, usableModel } = require('./agents');
 const HOST_RE = /^(?!-)[A-Za-z0-9._-]+(@[A-Za-z0-9._:-]+)?$/;
 const TMUX_RE = /^[^:.\x00-\x1f'"]+$/;
 const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -27,7 +27,7 @@ function remoteDir(dir) {
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/@-]*(\[[A-Za-z0-9]+\])?$/;
 const EFFORT_RE = /^[a-z]+$/;
 function modelOf(p) {
-  const model = AGENTS[p.agent]?.retired?.includes(p.model) ? '' : p.model || ''; // 前の版で選んだ、今は通じない名前は使わない
+  const model = usableModel(p.agent, p.model);
   if (model && !MODEL_RE.test(model)) throw new Error(`モデル名に使えない文字があります: ${model}`);
   return model;
 }
