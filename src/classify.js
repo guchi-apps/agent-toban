@@ -87,6 +87,14 @@
     const full = found.size === 1 ? [...found.values()][0] : null;
     return { repo: full || m[1], issue: full && m[2] ? { repo: full, number: Number(m[2]) } : null };
   }
+  // どこで始めたセッションか。'toban'（このアプリ）/ 'deck'（IssueDeck）/ 'other'。
+  // x はペインか接続先のセッション。このPCのペインはこのアプリが起こしたもの。接続先は tmux の名前の付け方で見分ける
+  const TOBAN = /^toban-[a-z]+-[0-9a-f]{6}$/;
+  function originOf(x) {
+    if (x.place && x.place !== 'ssh') return 'toban';
+    const name = String((x.place ? x.tmux : x.name) || '');
+    return TOBAN.test(name) ? 'toban' : SESSION.test(name) ? 'deck' : 'other';
+  }
   // 手が止まっているとき（idle・done）に、一覧と見出しへ出す状態。それ以外は元の状態のまま返す。
   //   agent  AI のエージェントか（ただの端末は「待機中」のまま）
   //   pr     作業ブランチのPR { number, state: 'open' | 'merged' }。無ければ null、まだ調べていなければ undefined
@@ -95,6 +103,6 @@
     if (!agent || pr === undefined) return 'idle';
     return pr ? { open: 'review', merged: 'merged' }[pr.state] : 'ask';
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = { turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo };
-  else { root.sessionRepo = sessionRepo; root.turnState = turnState; root.modelLabel = modelLabel; root.classify = classify; root.choices = choices; root.confirmText = confirmText; root.agentTitle = agentTitle; }
+  if (typeof module !== 'undefined' && module.exports) module.exports = { turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo, originOf };
+  else { root.originOf = originOf; root.sessionRepo = sessionRepo; root.turnState = turnState; root.modelLabel = modelLabel; root.classify = classify; root.choices = choices; root.confirmText = confirmText; root.agentTitle = agentTitle; }
 })(typeof window !== 'undefined' ? window : globalThis);

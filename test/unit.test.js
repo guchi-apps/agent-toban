@@ -4,7 +4,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const { localEnv, parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, choosePr, prScript, parsePrs, endSessionScript, historyScript, parseHistory, issueTitleScript, limiter, remoteReadCommand, transcriptModel } = require('../src/spec');
 const { fileTarget, findPaths, imageType } = require('../src/links');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
-const { turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo } = require('../src/classify');
+const { turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo, originOf } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
 
 // 起動コマンドは sh -c の中で tmux を呼ぶので、偽物はシェル関数ではなく実行ファイルにする
@@ -238,6 +238,17 @@ test('IssueDeck のセッションを見分ける', () => {
   assert.deepEqual(list.map((s) => s.repo), ['g/aide', undefined]);
   // IssueDeck 以外のセッションも、GitHub の origin があればリポジトリが分かる
   assert.equal(parseSessions('@@S|x|1|/z\n@@O|git@github.com:a/b.git\n@@END\n')[0].repo, 'a/b');
+});
+test('どこで始めたセッションかを見分ける', () => {
+  assert.equal(originOf({ place: 'local' }), 'toban');
+  assert.equal(originOf({ place: 'ssh', tmux: 'toban-claude-1a2b3c' }), 'toban');
+  assert.equal(originOf({ name: 'toban-deepseek-7a8b9c' }), 'toban');
+  for (const name of ['aide-issue-245', 'aide-remote-ab12cd34', 'aide-plan-review-3', 'aide-release-review-90-0eb1b08ebe92']) {
+    assert.equal(originOf({ name }), 'deck', name);
+    assert.equal(originOf({ place: 'ssh', tmux: name, attach: true }), 'deck', name);
+  }
+  assert.equal(originOf({ name: 'scratch' }), 'other');
+  assert.equal(originOf({ place: 'ssh', tmux: 'toban-memo' }), 'other');
 });
 test('接続先の一覧と会話ログのスクリプトは sh として動く', () => {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-'));

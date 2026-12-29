@@ -1,5 +1,5 @@
 'use strict';
-/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, AGENTS, usableModel, turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo, fileTarget, findPaths, imageType, readKey, readLines, bridge */
+/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, AGENTS, usableModel, turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo, originOf, fileTarget, findPaths, imageType, readKey, readLines, bridge */
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const STATUS = { starting: '起動中', busy: '作業中', waiting: '確認待ち', ask: '指示待ち', review: 'レビュー中', merged: '完了', idle: '待機中', stopped: '停止', failed: '失敗' };
@@ -24,6 +24,20 @@ const hostName = (t) => state.hosts.find((h) => h.target === t)?.name || t;
 const deviceOf = (p) => (p.place === 'ssh' ? hostName(p.host) : 'このPC');
 const optsText = (p) => { const o = [p.model, p.effort].filter(Boolean).join(' / '); return o ? `\n起動時の指定: ${o}` : ''; };
 const placeText = (p) => (p.place === 'ssh' ? hostName(p.host) + (p.dir ? `  ${p.dir}` : '') : p.dir || home);
+
+/* ---------- 起動元の印 ---------- */
+// このアプリで始めたものは、好きなときに終了してよいので印を付けない
+const ORIGIN = {
+  deck: { label: 'IssueDeck で開始', path: 'M5 2.5h8.5V11M2.5 5H11v8.5H2.5z', warn: 'IssueDeck の作業が途中で止まるかもしれません。' },
+  other: { label: '当番の外で開始', path: 'M3 4l4 4-4 4M9 12.5h4.5', warn: '当番の外で始めたものです。作業中の処理は中断されます。' },
+};
+const svg = (tag, attrs = {}, ...kids) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); n.append(...kids); return n; };
+function originIcon(x) {
+  const kind = originOf(x), o = ORIGIN[kind];
+  if (!o) return '';
+  const title = svg('title'); title.textContent = o.label;
+  return svg('svg', { class: `origin ${kind}`, viewBox: '0 0 16 16', role: 'img', 'aria-label': o.label }, title, svg('path', { d: o.path }));
+}
 
 /* ---------- ペイン ---------- */
 function addPane(pane) { state.panes.push(pane); mount(pane); layout(); focusPane(pane.id); start(pane, false); save(); }
@@ -61,7 +75,7 @@ function mount(pane) {
   // 閉じる = 画面から外すだけ。終了する = エージェントを止める
   const closeBtn = el('button', { textContent: '閉じる', title: pane.place === 'ssh' ? '画面から外します。エージェントは動き続けます' : '', onclick: () => removePane(pane.id) });
   const endBtn = el('button', { className: 'end', textContent: '終了する', title: 'エージェントを止めます', onclick: () => endPane(pane.id) });
-  const head = el('header', {}, el('span', { className: 'lamp' }), title, model,
+  const head = el('header', {}, el('span', { className: 'lamp' }), title, originIcon(pane), model,
     el('span', { className: 'where', textContent: placeText(pane), title: placeText(pane) + optsText(pane) }), prBtn, st, closeBtn, endBtn);
   const box = el('div', { className: 'term' });
   const root = el('section', { className: 'pane' }, head, box);
@@ -163,7 +177,9 @@ async function endPane(id) {
   const v = views.get(id); if (!v || v.ending) return;
   const p = v.pane, ssh = p.place === 'ssh';
   const who = !ssh ? 'このPCで動いているエージェント' : p.issue ? `${hostName(p.host)}で動いている、IssueDeck の #${p.issue.number} のエージェント` : `${hostName(p.host)}で動いているエージェント`;
-  const body = `${who}を止めます。作業中の処理は中断されます。${ssh ? '画面から外すだけなら「閉じる」を使ってください。' : ''}`;
+  const warn = ORIGIN[originOf(p)]?.warn;
+  const body = warn ? `${warn}画面から外すだけなら「閉じる」を使ってください。`
+    : `${who}を止めます。作業中の処理は中断されます。${ssh ? '画面から外すだけなら「閉じる」を使ってください。' : ''}`;
   if (!(await confirmBox(`「${p.title}」を終了しますか？`, body, '終了する'))) return;
   if (!views.has(id)) return;
   if (ssh) {
@@ -530,9 +546,9 @@ function paneLabel(p, repo) {
   if (guessed) return { num: `#${guess.number}`, name: guessed };
   return { name: p.topic || name };
 }
-function item({ status, fresh, num, name, device, tone = '', model, tip, onclick, current }) {
+function item({ status, fresh, num, name, device, tone = '', origin, model, tip, onclick, current }) {
   const b = el('button', { onclick, title: tip }, el('span', { className: 'lamp' }), el('span', { className: 'name' }, num ? el('span', { className: 'num', textContent: num }) : '', name),
-    el('span', { className: 'meta' }, el('span', { className: 'st', textContent: STATUS[status] }), el('span', { className: `dev${tone}`, textContent: device }),
+    el('span', { className: 'meta' }, el('span', { className: 'st', textContent: STATUS[status] }), el('span', { className: `dev${tone}`, textContent: device }), originIcon(origin),
       model ? el('span', { className: 'model', textContent: model }) : ''));
   b.dataset.s = status; b.classList.toggle('fresh', !!fresh); if (current) b.setAttribute('aria-current', 'true');
   return el('li', {}, b);
@@ -569,7 +585,7 @@ function paneItem(p, repo) {
   const v = views.get(p.id);
   const { num, name } = paneLabel(p, repo);
   const full = [num, name].filter(Boolean).join(' ');
-  const li = item({ status: turnOf(v), fresh: v.status === 'done', num, name, device: deviceOf(p), tone: p.place === 'ssh' ? toneOf(p.host) : '', model: modelOf(v), tip: `${full}\n${full === p.title ? '' : `${p.title}\n`}${placeText(p)}${optsText(p)}`, onclick: () => focusPane(p.id), current: p.id === focused });
+  const li = item({ status: turnOf(v), fresh: v.status === 'done', num, name, device: deviceOf(p), tone: p.place === 'ssh' ? toneOf(p.host) : '', origin: p, model: modelOf(v), tip: `${full}\n${full === p.title ? '' : `${p.title}\n`}${placeText(p)}${optsText(p)}`, onclick: () => focusPane(p.id), current: p.id === focused });
   li.firstChild.dataset.pane = p.id;
   return li;
 }
@@ -580,7 +596,7 @@ function restLabel(h, s) {
 function restItem({ h, s }) {
   const { title, num, name } = restLabel(h, s);
   const tip = `${title || s.topic ? `${[num, name].filter(Boolean).join(' ')}\n` : ''}${s.name}\n${s.issue ? `IssueDeck ${s.issue.repo}#${s.issue.number}\n` : ''}${s.path}\n押すと開きます`;
-  const li = item({ status: restTurn(h, s), num, name, device: h.name, tone: toneOf(h.target), model: modelLabel(s.model), tip, onclick: () => openRemote(h, s) });
+  const li = item({ status: restTurn(h, s), num, name, device: h.name, tone: toneOf(h.target), origin: s, model: modelLabel(s.model), tip, onclick: () => openRemote(h, s) });
   li.firstChild.classList.add('closed');
   li.firstChild.dataset.tmux = s.name;
   return li;
