@@ -130,9 +130,10 @@ input[type=checkbox] { accent-color: var(--dim); margin: 0; }
 #resizer:hover, #resizer.drag { background: #4a5262; }
 
 /* ===== 右：セッション一覧 ===== */
-#side { order: 3; background: var(--panel); border-left: 1px solid var(--line); padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-#side > * { flex: none; }
-#new { padding: 12px; font-size: 14px; }
+#side { order: 3; background: var(--panel); border-left: 1px solid var(--line); padding: 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
+#new { flex: none; padding: 12px; font-size: 14px; }
+/* 追加ボタンは残し、その下の一覧だけをスクロールする。欄の端まで広げて、スクロールバーを右端に出す */
+#session-list { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -12px -12px; padding: 0 12px 12px; }
 h2 { font-size: 12px; font-weight: 700; color: var(--dim); margin: 0 0 3px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* グループは囲まず、罫線と余白で区切る */
 .group { border-top: 1px solid var(--line); padding: 9px 0 6px; }
