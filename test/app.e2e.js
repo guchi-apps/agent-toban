@@ -155,6 +155,25 @@ const copyImage = (page) => page.evaluate(async () => {
     await page.keyboard.type(`osc`); await page.keyboard.press('Enter');
     await until('端末からのコピーがクリップボードに入る', async () => (await clip(({ clipboard }) => clipboard.readText())) === 'from-term');
 
+    // Ctrl+V・Ctrl+Shift+V・code の無いキー操作（音声入力）は、どれも一度だけ貼る
+    const cdp = await page.context().newCDPSession(page);
+    const injected = async () => {
+      for (const type of ['rawKeyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', { type, modifiers: 2, windowsVirtualKeyCode: 86, key: 'v' });
+    };
+    for (const [name, word, press] of [
+      ['Ctrl+V', '貼付一', () => page.keyboard.press('Control+V')],
+      ['Ctrl+Shift+V', '貼付二', () => page.keyboard.press('Control+Shift+V')],
+      ['code の無い Ctrl+V', '貼付三', injected],
+    ]) {
+      await app.evaluate(({ clipboard }, t) => clipboard.writeText(t), word);
+      await press();
+      await until(`${name} で貼り付く`, async () => (await text(page, 0)).includes(word));
+      await sleep(300);
+      await page.keyboard.press('Enter');
+      await until(`${name} は一度だけ`, async () => (await text(page, 0)).includes(`GOT:${word}`));
+      assert.ok(!(await text(page, 0)).includes(word + word));
+    }
+
     // 中ボタン: 押した場所より上へ動かすと履歴へ流れ、もう一度押すと止まる
     await page.keyboard.press('Enter');
     await page.keyboard.type('many'); await page.keyboard.press('Enter');
