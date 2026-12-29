@@ -4,7 +4,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const { localEnv, parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, choosePr, prScript, parsePrs, endSessionScript, historyScript, parseHistory, issueTitleScript, limiter, remoteReadCommand, transcriptModel } = require('../src/spec');
 const { fileTarget, findPaths, imageType } = require('../src/links');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
-const { turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo } = require('../src/classify');
+const { turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo, originOf } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
 
 // 起動コマンドは sh -c の中で tmux を呼ぶので、偽物はシェル関数ではなく実行ファイルにする
@@ -239,6 +239,17 @@ test('IssueDeck のセッションを見分ける', () => {
   // IssueDeck 以外のセッションも、GitHub の origin があればリポジトリが分かる
   assert.equal(parseSessions('@@S|x|1|/z\n@@O|git@github.com:a/b.git\n@@END\n')[0].repo, 'a/b');
 });
+test('どこで始めたセッションかを見分ける', () => {
+  assert.equal(originOf({ place: 'local' }), 'toban');
+  assert.equal(originOf({ place: 'ssh', tmux: 'toban-claude-1a2b3c' }), 'toban');
+  assert.equal(originOf({ name: 'toban-deepseek-7a8b9c' }), 'toban');
+  for (const name of ['aide-issue-245', 'aide-remote-ab12cd34', 'aide-plan-review-3', 'aide-release-review-90-0eb1b08ebe92']) {
+    assert.equal(originOf({ name }), 'deck', name);
+    assert.equal(originOf({ place: 'ssh', tmux: name, attach: true }), 'deck', name);
+  }
+  assert.equal(originOf({ name: 'scratch' }), 'other');
+  assert.equal(originOf({ place: 'ssh', tmux: 'toban-memo' }), 'other');
+});
 test('接続先の一覧と会話ログのスクリプトは sh として動く', () => {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-'));
   try {
@@ -336,6 +347,15 @@ test('接続先の履歴は、名前を検査し、読むだけのコマンド�
   assert.deepEqual(parseHistory(out), { full: false, lines: ['-u capture-pane -p -e -S -8000 -t =sample 1:'] });
   assert.throws(() => run('exit 1'));
   assert.deepEqual(parseHistory('1\na\n\n\x1b[31mb\x1b[0m\n\x1b[39m  \n\n'), { full: true, lines: ['a', '', '\x1b[31mb\x1b[0m'] });
+});
+
+test('アプリ全体のショートカットを見分ける', () => {
+  const { appKey } = require('../src/reader');
+  const k = (code, more) => appKey({ code, ctrl: true, ...more }), shift = { shift: true };
+  assert.deepEqual(['KeyN', 'KeyB', 'KeyD', 'KeyH', 'Slash', 'Tab'].map((c) => k(c, shift)), ['new', 'cast', 'deck', 'read', 'keys', 'prev']);
+  assert.deepEqual(['Tab', 'Digit1', 'Digit9'].map((c) => k(c)), ['next', 1, 9]);
+  // エージェントや IssueDeck に届けるもの
+  for (const [c, more] of [['KeyD'], ['KeyB'], ['KeyC'], ['Digit0'], ['KeyC', shift], ['KeyV', shift], ['Digit1', shift], ['KeyD', { ...shift, alt: true }], ['KeyD', { ctrl: false, ...shift }]]) assert.equal(k(c, more), null);
 });
 
 test('履歴を読むモードのキーを動きにする', () => {

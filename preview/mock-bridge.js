@@ -8,15 +8,15 @@
   const intro = `${b}Claude Code${r} ${d}（見本）${r}\r\n\r\n`;
   const pane = (id, title, agent, place, dir, more) => ({ id, title, agent, place: place ? 'ssh' : 'local', host: place, dir, tmux: id, sessionId: id, ...more });
   const panes = [
-    pane('wait', '予約サイト #12', 'claude', 'me@subpc', '~/apps/booking', { repo: 'example/booking', model: 'opus', effort: 'high' }),
+    pane('wait', '予約サイト #12', 'claude', 'me@subpc', '~/apps/booking', { repo: 'example/booking', model: 'opus', effort: 'high', tmux: 'toban-claude-1a2b3c' }),
     pane('plan', '#56 blog', 'shell', 'me@subpc', '~/apps/blog-worktrees/issue-56', { attach: true, tmux: 'blog-issue-56', issue: { repo: 'example/blog', number: 56 } }),
     pane('merged', '#53 blog', 'shell', 'me@subpc', '~/apps/blog-worktrees/issue-53', { attach: true, tmux: 'blog-issue-53', issue: { repo: 'example/blog', number: 53 } }),
     pane('review', '#61 booking', 'shell', 'me@subpc', '~/apps/booking-worktrees/issue-61', { attach: true, tmux: 'booking-issue-61', issue: { repo: 'example/booking', number: 61 } }),
-    pane('busy', 'tools · Claude Code', 'claude', 'me@subpc', '~/apps/tools', { repo: 'example/tools' }),
+    pane('busy', 'tools · Claude Code', 'claude', 'me@subpc', '~/apps/tools', { repo: 'example/tools', tmux: 'toban-claude-4d5e6f' }),
     pane('done', 'booking · Codex', 'codex', '', 'D:\\work\\booking', { model: 'gpt-6.3-astra' }),
     pane('idle', 'tools · Gemini', 'gemini', '', 'D:\\work\\tools'),
-    pane('deepseek', 'blog · DeepSeek', 'deepseek', 'me@subpc', '~/apps/blog', { repo: 'example/blog', model: 'deepseek-v4-pro' }),
-    pane('missing', 'docs · Gemini', 'gemini', 'me@subpc', '~/apps/docs', { repo: 'example/docs' }),
+    pane('deepseek', 'blog · DeepSeek', 'deepseek', 'me@subpc', '~/apps/blog', { repo: 'example/blog', model: 'deepseek-v4-pro', tmux: 'toban-deepseek-7a8b9c' }),
+    pane('missing', 'docs · Gemini', 'gemini', 'me@subpc', '~/apps/docs', { repo: 'example/docs', tmux: 'toban-gemini-0d1e2f' }),
     pane('stop', '画像の一括変換', 'custom', '', 'D:\\work\\images'),
   ];
   const script = {
@@ -72,10 +72,10 @@
     kill: async () => {}, pickDir: async () => 'D:\\work\\sample',
     pending: async (p) => pending[p.id] || null,
     model: async () => '',
-    deckOpen: async () => {}, deckLayout() {}, deckNav() {}, onDeckUrl() {}, onDeckError() {},
+    deckOpen: async () => {}, deckLayout() {}, deckNav() {}, onDeckUrl() {}, onDeckError() {}, onAppKey() {}, focusApp() {},
     endRemote: async () => ({}),
     // 接続先の画面の履歴（docs は、さかのぼれる履歴が無いとき）
-    history: async (_h, name) => (name === 'missing' ? { full: true, lines: [] } : { full: false, lines: [`${b}Claude Code${r} ${d}（見本）${r}`, '',
+    history: async (_h, name) => (name === 'toban-gemini-0d1e2f' ? { full: true, lines: [] } : { full: false, lines: [`${b}Claude Code${r} ${d}（見本）${r}`, '',
       ...Array.from({ length: 40 }, (_, i) => [`${g}●${r} 手順 ${i + 1}: 対象の部品を直しました`, `  ${d}src/components/part-${i + 1}.tsx${r}`, `  ${c}✓${r} テスト ${i + 3} 件が通りました`, '']).flat(), '> '] }),
     // 作業フォルダのPR（53 はマージ済み、61・80 は開いている）
     listPrs: async (_h, items) => items.map(({ dir }) => ({ ok: true, pr: { 'issue-53': { number: 57, state: 'merged' }, 'issue-61': { number: 62, state: 'open' }, 'issue-80': { number: 81, state: 'open' } }[dir.split('/').pop()] || null })),
@@ -85,9 +85,9 @@
       { name: 'tools-issue-80', model: 'claude-sonnet-5-6', path: '~/apps/tools-worktrees/issue-80', repo: 'example/tools', issue: { repo: 'example/tools', number: 80 }, tail: tail.none },
       // 計画の返事待ち。画面は作業中に見える
       { name: 'tools-issue-82', model: 'claude-opus-5-6', path: '~/apps/tools-worktrees/issue-82', repo: 'example/tools', issue: { repo: 'example/tools', number: 82 }, waits: true, tail: tail.run },
-      { name: 'deepseek', path: '~/apps/blog', repo: 'example/blog', tail: tail.none }, { name: 'missing', path: '~/apps/docs', repo: 'example/docs', tail: tail.none },
-      { name: 'busy', model: 'claude-sonnet-5-6', path: '~/apps/tools', repo: 'example/tools', topic: '一覧の余白を詰める', tail: tail.run }, { name: 'wait', model: 'claude-opus-5-5', path: '~/apps/booking', repo: 'example/booking', tail: tail.ask },
-      { name: 'blog-issue-56', model: 'claude-opus-5-5', path: '~/apps/blog-worktrees/issue-56', tail: tail.ask, issue: { repo: 'example/blog', number: 56 } }, { name: 'blog-release-review', path: '~/apps/blog', repo: 'example/blog', tail: tail.none }, { name: 'tools-issue-78', model: 'claude-haiku-5-5', path: '~/apps/tools-worktrees/issue-78', repo: 'example/tools', issue: { repo: 'example/tools', number: 78 }, tail: tail.run }, { name: 'scratch', path: '~', tail: tail.none }, { name: 'blog-plan-review-78', path: '~/apps/blog', repo: 'example/blog', failed: true, tail: tail.none }, { name: 'tools-release-review-90-0eb1b08ebe92', path: '~', tail: tail.none }, { name: 'blog-issue-78', path: '~/work/_session-blog', tail: tail.none }, { name: 'shop-issue-4', path: '~/work/_session-shop', tail: tail.run }, { name: 'blog-remote-k3m9', model: 'claude-sonnet-5-5', path: '~/apps/blog-worktrees/remote-k3m9', repo: 'example/blog', topic: '下書きの自動保存の間隔を見直してほしい', tail: tail.none }] }),
+      { name: 'toban-deepseek-7a8b9c', path: '~/apps/blog', repo: 'example/blog', tail: tail.none }, { name: 'toban-gemini-0d1e2f', path: '~/apps/docs', repo: 'example/docs', tail: tail.none },
+      { name: 'toban-claude-4d5e6f', model: 'claude-sonnet-5-6', path: '~/apps/tools', repo: 'example/tools', topic: '一覧の余白を詰める', tail: tail.run }, { name: 'toban-claude-1a2b3c', model: 'claude-opus-5-5', path: '~/apps/booking', repo: 'example/booking', tail: tail.ask },
+      { name: 'blog-issue-56', model: 'claude-opus-5-5', path: '~/apps/blog-worktrees/issue-56', tail: tail.ask, issue: { repo: 'example/blog', number: 56 } }, { name: 'blog-release-review', path: '~/apps/blog', repo: 'example/blog', tail: tail.none }, { name: 'tools-issue-78', model: 'claude-haiku-5-5', path: '~/apps/tools-worktrees/issue-78', repo: 'example/tools', issue: { repo: 'example/tools', number: 78 }, tail: tail.run }, { name: 'toban-codex-9f21ab', path: '~/agent-work/20261201-101500', topic: '家計簿の集計を見直す', model: 'gpt-6.3-astra', tail: tail.none }, { name: 'scratch', path: '~', tail: tail.none }, { name: 'blog-plan-review-78', path: '~/apps/blog', repo: 'example/blog', failed: true, tail: tail.none }, { name: 'tools-release-review-90-0eb1b08ebe92', path: '~', tail: tail.none }, { name: 'blog-issue-78', path: '~/work/_session-blog', tail: tail.none }, { name: 'shop-issue-4', path: '~/work/_session-shop', tail: tail.run }, { name: 'blog-remote-k3m9', model: 'claude-sonnet-5-5', path: '~/apps/blog-worktrees/remote-k3m9', repo: 'example/blog', topic: '下書きの自動保存の間隔を見直してほしい', tail: tail.none }] }),
     onData: (f) => { onData = f; }, onExit: (f) => { onExit = f; }, onUpdate: (f) => { onUpdate = f; },
   };
 })();

@@ -1,5 +1,5 @@
 'use strict';
-/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, AGENTS, usableModel, turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo, fileTarget, findPaths, imageType, readKey, readLines, bridge */
+/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, AGENTS, usableModel, turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo, originOf, fileTarget, findPaths, imageType, readKey, readLines, bridge */
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const STATUS = { starting: '起動中', busy: '作業中', waiting: '確認待ち', ask: '指示待ち', review: 'レビュー中', merged: '完了', idle: '待機中', stopped: '停止', failed: '失敗' };
@@ -24,6 +24,20 @@ const hostName = (t) => state.hosts.find((h) => h.target === t)?.name || t;
 const deviceOf = (p) => (p.place === 'ssh' ? hostName(p.host) : 'このPC');
 const optsText = (p) => { const o = [p.model, p.effort].filter(Boolean).join(' / '); return o ? `\n起動時の指定: ${o}` : ''; };
 const placeText = (p) => (p.place === 'ssh' ? hostName(p.host) + (p.dir ? `  ${p.dir}` : '') : p.dir || home);
+
+/* ---------- 起動元の印 ---------- */
+// このアプリで始めたものは、好きなときに終了してよいので印を付けない
+const ORIGIN = {
+  deck: { label: 'IssueDeck で開始', path: 'M5 2.5h8.5V11M2.5 5H11v8.5H2.5z', warn: 'IssueDeck の作業が途中で止まるかもしれません。' },
+  other: { label: '当番の外で開始', path: 'M3 4l4 4-4 4M9 12.5h4.5', warn: '当番の外で始めたものです。作業中の処理は中断されます。' },
+};
+const svg = (tag, attrs = {}, ...kids) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); n.append(...kids); return n; };
+function originIcon(x) {
+  const kind = originOf(x), o = ORIGIN[kind];
+  if (!o) return '';
+  const title = svg('title'); title.textContent = o.label;
+  return svg('svg', { class: `origin ${kind}`, viewBox: '0 0 16 16', role: 'img', 'aria-label': o.label }, title, svg('path', { d: o.path }));
+}
 
 /* ---------- ペイン ---------- */
 function addPane(pane) { state.panes.push(pane); mount(pane); layout(); focusPane(pane.id); start(pane, false); save(); }
@@ -61,7 +75,7 @@ function mount(pane) {
   // 閉じる = 画面から外すだけ。終了する = エージェントを止める
   const closeBtn = el('button', { textContent: '閉じる', title: pane.place === 'ssh' ? '画面から外します。エージェントは動き続けます' : '', onclick: () => removePane(pane.id) });
   const endBtn = el('button', { className: 'end', textContent: '終了する', title: 'エージェントを止めます', onclick: () => endPane(pane.id) });
-  const head = el('header', {}, el('span', { className: 'lamp' }), title, model,
+  const head = el('header', {}, el('span', { className: 'lamp' }), title, originIcon(pane), model,
     el('span', { className: 'where', textContent: placeText(pane), title: placeText(pane) + optsText(pane) }), prBtn, st, closeBtn, endBtn);
   const box = el('div', { className: 'term' });
   const root = el('section', { className: 'pane' }, head, box);
@@ -163,7 +177,9 @@ async function endPane(id) {
   const v = views.get(id); if (!v || v.ending) return;
   const p = v.pane, ssh = p.place === 'ssh';
   const who = !ssh ? 'このPCで動いているエージェント' : p.issue ? `${hostName(p.host)}で動いている、IssueDeck の #${p.issue.number} のエージェント` : `${hostName(p.host)}で動いているエージェント`;
-  const body = `${who}を止めます。作業中の処理は中断されます。${ssh ? '画面から外すだけなら「閉じる」を使ってください。' : ''}`;
+  const warn = ORIGIN[originOf(p)]?.warn;
+  const body = warn ? `${warn}画面から外すだけなら「閉じる」を使ってください。`
+    : `${who}を止めます。作業中の処理は中断されます。${ssh ? '画面から外すだけなら「閉じる」を使ってください。' : ''}`;
   if (!(await confirmBox(`「${p.title}」を終了しますか？`, body, '終了する'))) return;
   if (!views.has(id)) return;
   if (ssh) {
@@ -530,9 +546,9 @@ function paneLabel(p, repo) {
   if (guessed) return { num: `#${guess.number}`, name: guessed };
   return { name: p.topic || name };
 }
-function item({ status, fresh, num, name, device, tone = '', model, tip, onclick, current }) {
+function item({ status, fresh, num, name, device, tone = '', origin, model, tip, onclick, current }) {
   const b = el('button', { onclick, title: tip }, el('span', { className: 'lamp' }), el('span', { className: 'name' }, num ? el('span', { className: 'num', textContent: num }) : '', name),
-    el('span', { className: 'meta' }, el('span', { className: 'st', textContent: STATUS[status] }), el('span', { className: `dev${tone}`, textContent: device }),
+    el('span', { className: 'meta' }, el('span', { className: 'st', textContent: STATUS[status] }), el('span', { className: `dev${tone}`, textContent: device }), originIcon(origin),
       model ? el('span', { className: 'model', textContent: model }) : ''));
   b.dataset.s = status; b.classList.toggle('fresh', !!fresh); if (current) b.setAttribute('aria-current', 'true');
   return el('li', {}, b);
@@ -569,7 +585,7 @@ function paneItem(p, repo) {
   const v = views.get(p.id);
   const { num, name } = paneLabel(p, repo);
   const full = [num, name].filter(Boolean).join(' ');
-  const li = item({ status: turnOf(v), fresh: v.status === 'done', num, name, device: deviceOf(p), tone: p.place === 'ssh' ? toneOf(p.host) : '', model: modelOf(v), tip: `${full}\n${full === p.title ? '' : `${p.title}\n`}${placeText(p)}${optsText(p)}`, onclick: () => focusPane(p.id), current: p.id === focused });
+  const li = item({ status: turnOf(v), fresh: v.status === 'done', num, name, device: deviceOf(p), tone: p.place === 'ssh' ? toneOf(p.host) : '', origin: p, model: modelOf(v), tip: `${full}\n${full === p.title ? '' : `${p.title}\n`}${placeText(p)}${optsText(p)}`, onclick: () => focusPane(p.id), current: p.id === focused });
   li.firstChild.dataset.pane = p.id;
   return li;
 }
@@ -580,7 +596,7 @@ function restLabel(h, s) {
 function restItem({ h, s }) {
   const { title, num, name } = restLabel(h, s);
   const tip = `${title || s.topic ? `${[num, name].filter(Boolean).join(' ')}\n` : ''}${s.name}\n${s.issue ? `IssueDeck ${s.issue.repo}#${s.issue.number}\n` : ''}${s.path}\n押すと開きます`;
-  const li = item({ status: restTurn(h, s), num, name, device: h.name, tone: toneOf(h.target), model: modelLabel(s.model), tip, onclick: () => openRemote(h, s) });
+  const li = item({ status: restTurn(h, s), num, name, device: h.name, tone: toneOf(h.target), origin: s, model: modelLabel(s.model), tip, onclick: () => openRemote(h, s) });
   li.firstChild.classList.add('closed');
   li.firstChild.dataset.tmux = s.name;
   return li;
@@ -1022,6 +1038,7 @@ window.addEventListener('paste', (e) => {
   const v = viewAt(e.target), cast = $('#cast').contains(e.target);
   if (!v && !cast) return;
   e.preventDefault(); e.stopPropagation();
+  if (v?.reading) return; // 履歴を読んでいる間は、画像・ファイルもエージェントへ送らない
   if (v) pasteFiles(v, files); else addCastFiles(files);
 }, true);
 const tooBig = (f) => f.size > 20 * 1024 * 1024;
@@ -1030,12 +1047,13 @@ async function saveFiles(pane, files) {
   for (const f of files) paths.push(await bridge.saveFile(pane, f.name, new Uint8Array(await f.arrayBuffer())));
   return paths.join(' ');
 }
-function toast(v, text, bad) {
+// brief: 時間がたったら消す
+function toast(v, text, bad, brief = bad) {
   v.toast?.remove(); clearTimeout(v.toastTimer);
   if (!text) return;
   v.toast = el('p', { className: bad ? 'toast bad' : 'toast', textContent: text, role: bad ? 'alert' : 'status' });
   v.root.append(v.toast);
-  if (bad) v.toastTimer = setTimeout(() => toast(v), 8000);
+  if (brief) v.toastTimer = setTimeout(() => toast(v), 8000);
 }
 async function pasteFiles(v, files) {
   if (!v.running) return;
@@ -1214,19 +1232,22 @@ $('#dlg-keys').addEventListener('close', () => {
   if (v?.reading) v.reading.bar.focus();
 });
 function shortcut(e) {
-  if (e.isComposing || !e.ctrlKey || e.altKey) return false;
-  if (e.shiftKey) {
-    const f = { KeyN: openNew, KeyB: toggleCast, KeyD: toggleDeck, KeyH: toggleReading, Slash: showKeys }[e.code];
-    if (f) { if (!(e.repeat && f === toggleReading)) f(); return true; }
-  }
-  // 切り替えは開いているものだけを、右の一覧の並び順で
-  if (e.key === 'Tab' && state.panes.length) {
-    const list = orderedPanes(), i = list.findIndex((p) => p.id === focused), n = list.length;
-    focusPane(list[(i + (e.shiftKey ? n - 1 : 1) + n) % n].id); return true;
-  }
-  if (!e.shiftKey && /^Digit[1-9]$/.test(e.code)) { const p = orderedPanes()[Number(e.code[5]) - 1]; if (p) focusPane(p.id); return true; }
-  return false;
+  const act = !e.isComposing && appKey({ code: e.code, ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey });
+  if (!act) return false;
+  runAppKey(act, e.repeat); return true;
 }
+// 何かを動かしたら true
+function runAppKey(act, repeat) {
+  const f = { new: openNew, cast: toggleCast, deck: toggleDeck, read: toggleReading, keys: showKeys }[act];
+  if (f) { if (repeat) return false; f(); return true; } // 押しっぱなしで開閉を繰り返さない
+  // 切り替えは開いているものだけを、右の一覧の並び順で
+  const list = orderedPanes(), n = list.length, i = list.findIndex((p) => p.id === focused);
+  const p = typeof act === 'number' ? list[act - 1] : list[(i + (act === 'prev' ? n - 1 : 1) + n) % n];
+  if (!p) return false;
+  focusPane(p.id); return true;
+}
+// IssueDeck の中で押されたもの。入力の行き先は枠に残っているので、動かしたときだけ Toban に戻す
+bridge.onAppKey((act, repeat) => { if (!document.querySelector('dialog[open]') && runAppKey(act, repeat)) bridge.focusApp(); });
 window.addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
   if (e.repeat && e.code === heldKey) { e.preventDefault(); e.stopPropagation(); return; }
@@ -1241,9 +1262,17 @@ function copySelection(term) { bridge.copy(term.getSelection()); term.clearSelec
 function keyInTerm(e, v) {
   if (e.type !== 'keydown') return !(e.key === 'Enter' && e.shiftKey);
   if (e.ctrlKey && !e.altKey && e.code === 'KeyC' && (e.shiftKey || v.term.hasSelection())) { if (v.term.hasSelection()) copySelection(v.term); e.preventDefault(); return false; }
-  if (e.ctrlKey && !e.altKey && e.code === 'KeyV') {
-    if (e.shiftKey) { e.preventDefault(); bridge.paste(); }
-    return false; // Ctrl+V はブラウザ標準の貼り付けに任せる
+  // 音声入力などがキー操作を代わりに送ると、e.code が空で届くので keyCode でも見る
+  if (e.ctrlKey && !e.altKey && (e.code === 'KeyV' || (!e.code && e.keyCode === 86))) {
+    // ブラウザ標準の貼り付けは Windows で効かないことがあるので、Shift の有無によらず自分で貼る。
+    // preventDefault で標準の方を止めて、二重に貼らないようにする
+    e.preventDefault(); bridge.paste(); return false;
+  }
+  // 続けて届くとエージェントが終了する。履歴の半画面送りと同じキーで押し間違えやすいので、AI の画面では送らない（文字の判定は xterm と同じ keyCode）
+  if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.keyCode === 68 && isAgent(v)) {
+    e.preventDefault();
+    if (v.running) toast(v, 'Ctrl+D は、終了を防ぐため送りませんでした。止めるには「終了する」、履歴を読むには Ctrl+Shift+H を使ってください。', false, true);
+    return false;
   }
   if (e.key === 'Enter' && e.shiftKey && !e.isComposing) { e.preventDefault(); if (v.running) bridge.write(v.pane.id, '\n'); return false; }
   return true;
