@@ -9,6 +9,7 @@ const { AGENTS } = require('./agents');
 const { historyScript, parseHistory, FIXED_BRANCHES, prArgs, parsePrRow, choosePr, prScript, parsePrs, buildLaunch, localEnv, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript, issueTitleScript, limiter, remoteReadCommand, FILE_MAX_BYTES, transcriptModel } = require('./spec');
 const { fileTarget } = require('./links');
 const { createUpdater } = require('./updater');
+const { appKey } = require('./reader');
 
 if (process.env.AGENT_TOBAN_DATA) app.setPath('userData', process.env.AGENT_TOBAN_DATA);
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -315,10 +316,16 @@ function deckView() {
   wc.on('did-navigate', () => send('deck:url', wc.getURL()));
   wc.on('did-navigate-in-page', () => send('deck:url', wc.getURL()));
   wc.on('did-fail-load', (_e, code, desc, url, main) => { if (main && code !== -3) send('deck:error', `${desc}（${url}）`); });
+  // 枠の中で押したキーは Toban の画面に届かないので、アプリ全体のショートカットだけ渡す
+  wc.on('before-input-event', (e, i) => {
+    const act = i.type === 'keyDown' && !i.isComposing && appKey({ code: i.code, ctrl: i.control, shift: i.shift, alt: i.alt });
+    if (act) { e.preventDefault(); send('app:key', act, i.isAutoRepeat); }
+  });
   deck.setVisible(false);
   win.contentView.addChildView(deck);
   return deck;
 }
+ipcMain.on('app:focus', () => win?.webContents.focus());
 ipcMain.handle('deck:open', (_e, url) => {
   const u = httpUrl(url);
   if (!u) throw new Error(`IssueDeck の URL が正しくありません: ${url}`);

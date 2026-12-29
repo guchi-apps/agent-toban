@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('bridge', {
   deckNav: (what) => ipc.send('deck:nav', what),
   onDeckUrl: (f) => ipc.on('deck:url', (_e, u) => f(u)),
   onDeckError: (f) => ipc.on('deck:error', (_e, m) => f(m)),
+  onAppKey: (f) => ipc.on('app:key', (_e, act, repeat) => f(act, repeat)),
+  focusApp: () => ipc.send('app:focus'),
   pickDir: (cur) => ipc.invoke('dialog:dir', cur),
   copy: (t) => ipc.send('clipboard:write', t),
   paste: () => ipc.send('clipboard:paste'),

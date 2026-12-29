@@ -72,7 +72,7 @@
     kill: async () => {}, pickDir: async () => 'D:\\work\\sample',
     pending: async (p) => pending[p.id] || null,
     model: async () => '',
-    deckOpen: async () => {}, deckLayout() {}, deckNav() {}, onDeckUrl() {}, onDeckError() {},
+    deckOpen: async () => {}, deckLayout() {}, deckNav() {}, onDeckUrl() {}, onDeckError() {}, onAppKey() {}, focusApp() {},
     endRemote: async () => ({}),
     // 接続先の画面の履歴（docs は、さかのぼれる履歴が無いとき）
     history: async (_h, name) => (name === 'toban-gemini-0d1e2f' ? { full: true, lines: [] } : { full: false, lines: [`${b}Claude Code${r} ${d}（見本）${r}`, '',
