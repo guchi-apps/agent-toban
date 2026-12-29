@@ -25,6 +25,11 @@ const { start, stop } = require('./preview');
   await page.mouse.click(x, y); await page.waitForSelector('#file-img:not([hidden])'); await page.screenshot({ path: path.join(out, 'file.png') });
   await page.click('#dlg-file [data-close]');
   await page.click('#session-list button[data-pane=missing]'); await page.waitForTimeout(300); await page.screenshot({ path: path.join(out, 'missing.png') });
+  // 履歴を読んでいる画面（接続先）と、履歴が無い画面、キー操作の一覧
+  await page.keyboard.press('Control+Shift+H'); await page.waitForTimeout(300); await page.screenshot({ path: path.join(out, 'reader-none.png') }); await page.keyboard.press('q');
+  await page.click('#session-list button[data-pane=busy]'); await page.keyboard.press('Control+Shift+H'); await page.waitForSelector('.pane.focus .past');
+  await page.waitForTimeout(300); await page.keyboard.press('Control+U'); await page.waitForTimeout(300); await page.screenshot({ path: path.join(out, 'reader.png') }); await page.keyboard.press('q');
+  await page.click('#keys'); await page.screenshot({ path: path.join(out, 'keys.png') }); await page.click('#dlg-keys [data-close]');
   await page.click('#settings'); await page.screenshot({ path: path.join(out, 'settings.png') }); await page.click('#dlg-settings [data-close]');
   await page.click('#new'); await page.screenshot({ path: path.join(out, 'dialog.png') });
   await page.locator('input[value=repo] + span').click(); await page.waitForSelector('#repo-list [role=option]'); await page.screenshot({ path: path.join(out, 'repos.png') });
@@ -36,5 +41,5 @@ const { start, stop } = require('./preview');
   await page.screenshot({ path: path.join(out, 'empty.png') });
   await b.close(); stop();
   if (errors.length) { console.error(errors.join('\n')); process.exit(1); }
-  console.log('shots/ に保存しました: main.png merged.png narrow.png link.png file.png missing.png settings.png dialog.png repos.png deepseek.png empty.png');
+  console.log('shots/ に保存しました: main.png merged.png narrow.png link.png file.png missing.png reader.png reader-none.png keys.png settings.png dialog.png repos.png deepseek.png empty.png');
 })().catch((e) => { console.error(e); process.exit(1); });
