@@ -3,12 +3,18 @@
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const AGENTS = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini', shell: 'ターミナル', custom: 'その他' };
-// 追加するときに選べるモデルの候補とエフォート。モデルは候補に無い名前も入力できる
+// 追加するときに選べるモデル [指定する値, 表示名] とエフォート。
+// Claude は表示と実際がずれないように世代まで指定する。新しい世代が出たらここに足す
+const CLAUDE_MODELS = [['claude-fable-5-2', 'Fable 5.2'], ['claude-opus-5-6', 'Opus 5.6'], ['claude-sonnet-5-6', 'Sonnet 5.6'], ['claude-haiku-5-5', 'Haiku 5.5']];
+const CLAUDE_OLDER = [['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5']];
+// 前の版で覚えた短い名前は、今の世代に読み替える
+const CLAUDE_ALIAS = { fable: 'claude-fable-5-2', opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6', haiku: 'claude-haiku-5-5' };
+const same = (names) => names.map((n) => [n, n]);
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const AGENT_OPTS = {
-  claude: { models: ['fable', 'opus', 'sonnet', 'haiku'], efforts: EFFORTS },
-  codex: { models: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna'], efforts: EFFORTS },
-  gemini: { models: ['auto', 'pro', 'flash', 'flash-lite'], efforts: [] },
+  claude: { models: CLAUDE_MODELS, older: CLAUDE_OLDER, alias: CLAUDE_ALIAS, efforts: EFFORTS },
+  codex: { models: same(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna']), efforts: EFFORTS },
+  gemini: { models: same(['auto', 'pro', 'flash', 'flash-lite']), efforts: [] },
 };
 const STATUS = { starting: '起動中', busy: '作業中', waiting: '確認待ち', done: '完了', idle: '待機中', stopped: '停止' };
 const THEME = {
@@ -672,15 +678,17 @@ function drawOpts() {
   $('#row-opts').hidden = !o;
   if (!o) return;
   $('#row-effort').hidden = !o.efforts.length;
-  $('#models').replaceChildren(...o.models.map((value) => el('option', { value })));
+  const option = ([value, textContent]) => el('option', { value, textContent });
+  $('#f-model').replaceChildren(option(['', '指定しない']), ...o.models.map(option),
+    ...(o.older ? [el('optgroup', { label: '前の世代' }, ...o.older.map(option))] : []));
   $('#f-effort').replaceChildren(el('option', { value: '', textContent: '指定しない' }), ...o.efforts.map((value) => el('option', { value, textContent: value })));
-  $('#f-model').value = cur.model || '';
+  const model = o.alias?.[cur.model] || cur.model;
+  $('#f-model').value = [...o.models, ...(o.older || [])].some(([value]) => value === model) ? model : '';
   $('#f-effort').value = o.efforts.includes(cur.effort) ? cur.effort : '';
+  keepOpts(); // 一覧に無い前回の値が、見えないまま使われないように
 }
-$('#f-model').oninput = $('#f-effort').onchange = () => {
-  newOpts[agentVal()] = { model: $('#f-model').value.trim(), effort: $('#f-effort').value };
-  $('#new-error').textContent = '';
-};
+function keepOpts() { newOpts[agentVal()] = { model: $('#f-model').value, effort: $('#f-effort').value }; }
+$('#f-model').onchange = $('#f-effort').onchange = () => { keepOpts(); $('#new-error').textContent = ''; };
 function openNew() {
   const last = state.lastNew || {};
   newOpts = { ...last.options };
@@ -703,7 +711,6 @@ $('#dlg-new form').onsubmit = (e) => {
   const agent = agentVal(), place = $('#f-place').value, mode = modeVal(), command = $('#f-command').value.trim();
   if (agent === 'custom' && !command) { $('#new-error').textContent = '実行するコマンドを入力してください。'; return; }
   const { model, effort } = (AGENT_OPTS[agent] && newOpts[agent]) || {};
-  if (model && !/^[A-Za-z0-9][A-Za-z0-9._:\/@-]*(\[[A-Za-z0-9]+\])?$/.test(model)) { $('#new-error').textContent = 'モデル名に使えない文字があります。'; return; }
   const id = crypto.randomUUID(), p = plan(id);
   if (p.error) { $('#new-error').textContent = p.error; return; }
   const pane = { id, title: p.label ? `${p.label} · ${AGENTS[agent]}` : AGENTS[agent], agent, command, dir: p.dir, place: place === 'local' ? 'local' : 'ssh', sessionId: crypto.randomUUID() };
