@@ -184,7 +184,7 @@ IssueDeck かPit の外で始めたセッションも終了できる。確認の
 
 ## iPhone 版
 
-SSH 接続先で動いているエージェントを、iPhone から確かめて返事するアプリ（`ios/`。iOS 17 以降）。まだ配布していないので、使うには Xcode で自分でビルドする（`cd ios && xcodegen generate`）。
+SSH 接続先で動いているエージェントを、iPhone から確かめて返事するアプリ（`ios/`。iOS 17 以降）。TestFlight の内部テストで配っている（App Store には出していない）。手元でビルドするときは `cd ios && xcodegen generate` してから Xcode で開く。
 
 準備: iPhone に Tailscale を入れて接続し、アプリの設定（⚙）で接続先を `ユーザー名@ホスト名` の形で追加する。接続先が Tailscale SSH なら鍵の登録は要らない。それ以外は、設定に出る公開鍵を接続先の `~/.ssh/authorized_keys` に足す。
 
@@ -195,6 +195,8 @@ SSH 接続先で動いているエージェントを、iPhone から確かめて
 できないこと: 通知、エージェントの追加と終了、PR の状態（手が止まっているものは「指示待ち」）、複数選ぶ質問への回答、「このPC」で動くエージェント。
 
 接続先の確認鍵は初回に覚え、変わっていたら接続しない（作り直したときは、接続先を削除して追加し直す）。Tailscale SSH の再認証（check モード）の案内はアプリに出ないので、求められる接続先では先にパソコンで認証しておく。
+
+配布: `main` への反映で iPhone 版が変わっていれば、`ios-testflight.yml` が署名して TestFlight へ上げる（版は `package.json` と同じ）。手動で実行すると、変更が無くても配る。秘密値の取り先は `.github/secrets-manifest.tsv`。iPhone には TestFlight アプリから入れる。
 
 ## 同梱フォント
 

@@ -1,0 +1,135 @@
+name: iOS TestFlight
+
+# iPhone 版を署名して TestFlight の内部テストグループへ配る。main への反映のうち、
+# 最後に配り終えた版（タグ ios-testflight/<ビルド番号>）から iPhone 版が変わったときだけ動く。
+# 手動で実行すると、変更が無くても配る。
+# 署名はクラウド署名（App Store Connect の API キー）。署名済みのファイルは artifact に載せない
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-testflight
+  cancel-in-progress: false
+
+env:
+  ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+  ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+  ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+
+jobs:
+  detect:
+    name: 配布の要否
+    runs-on: ubuntu-latest
+    outputs:
+      needed: ${{ steps.decide.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: decide
+        run: |
+          last=$(git tag -l 'ios-testflight/*' | sort -t/ -k2 -n | tail -n 1)
+          needed=true
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$last" ] \
+            && git diff --quiet "$last" HEAD -- ios src/spec.js src/classify.js src/agents.js; then
+            needed=false
+            echo "iPhone 版は ${last} から変わっていないため、配りません" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
+  upload:
+    name: 署名してアップロード
+    needs: detect
+    if: needs.detect.outputs.needed == 'true'
+    runs-on: macos-26
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.number.outputs.version }}
+      build: ${{ steps.number.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: number
+        name: 版とビルド番号を決める
+        run: |
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+          echo "build=$((GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))" >> "$GITHUB_OUTPUT"
+      - id: prepare
+        name: Bundle ID とアプリの登録を確かめる
+        run: node ios/scripts/asc-api.mjs prepare
+      - run: brew install xcodegen
+      - name: プロジェクトを作る
+        run: cd ios && xcodegen generate
+      - name: APIキーを置く
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          printf '%s' "$ASC_KEY_P8" | base64 --decode > ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
+      # ここでは署名しない。署名ありでアーカイブすると、実行のたびに開発用の証明書が増えて上限に当たる
+      - name: アーカイブ
+        env:
+          TEAM: ${{ steps.prepare.outputs.team }}
+          VERSION: ${{ steps.number.outputs.version }}
+          BUILD: ${{ steps.number.outputs.build }}
+        run: |
+          set -o pipefail
+          xcodebuild archive -project ios/AgentToban.xcodeproj -scheme AgentToban -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/app.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="$TEAM" \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" 2>&1 \
+            | tee archive.log | grep -E "error:|warning: .*[Ii]con|ARCHIVE " || { tail -n 60 archive.log; exit 1; }
+      - name: 署名して書き出す
+        env:
+          TEAM: ${{ steps.prepare.outputs.team }}
+        run: |
+          cat > "$RUNNER_TEMP/export.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>export</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>${TEAM}</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/app.xcarchive" -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -allowProvisioningUpdates \
+            -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+      - name: アップロード
+        env:
+          VERSION: ${{ steps.number.outputs.version }}
+          BUILD: ${{ steps.number.outputs.build }}
+        run: |
+          # 失敗したジョブの再実行で、二重に上げない
+          rc=0
+          node ios/scripts/asc-api.mjs uploaded --version "$VERSION" --build "$BUILD" || rc=$?
+          if [ "$rc" -eq 0 ]; then echo "アップロード済みです"; exit 0; fi
+          [ "$rc" -eq 10 ] || exit "$rc"
+          xcrun altool --upload-app --type ios --file "$(ls "$RUNNER_TEMP"/export/*.ipa)" \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+      - name: APIキーを消す
+        if: always()
+        run: rm -rf ~/.appstoreconnect/private_keys
+
+  distribute:
+    name: テスターへ配る
+    needs: upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.upload.outputs.version }}
+      BUILD: ${{ needs.upload.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: node ios/scripts/asc-api.mjs distribute --version "$VERSION" --build "$BUILD"
+      # 印は配り終えてから付ける。途中で失敗した変更は、次の反映でもう一度配る
+      - name: 配った版の印を付ける
+        run: |
+          git tag "ios-testflight/$BUILD"
+          git push origin "ios-testflight/$BUILD"
