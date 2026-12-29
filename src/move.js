@@ -326,6 +326,7 @@ async function move(src, dst, pane, { id, stop, step = () => {}, wait = 15000 })
     await stop();
     if (!(await waitGone(src, s.session.pid, wait))) throw new Error('元のエージェントが止まったことを確かめられませんでした。二重に動かないよう、移し先では開いていません。');
     back = { dir: s.session.cwd, sessionId: sid };
+    if (!same(await snapshot(src, s), snap)) refuse('止めている間に、元の作業フォルダが変わりました。元の端末で続きから開いて、もう一度やり直してください。');
     await dst.receive(sid, id, await src.pack(sid)); // 止まるまでの分を含めて送り直す
     await dst.adopt(sid, id, real);
     await dst.discard(id).catch(() => {});

@@ -182,6 +182,13 @@ test('止めた後に失敗したら、元で続きから開くための情報�
   assert.deepEqual(r.back, { dir: s.record.cwd, sessionId: sid });
 });
 
+test('止めている間に元の作業フォルダが変わったら、移し先で開かず、元で続けられる', posix, async (t) => {
+  const w = world(t), s = w.source('a');
+  const r = await move(w.place('a'), w.place('local'), s.pane, { id: 'abcd1234', stop: async () => { s.put('a.txt', 'late\n'); await s.stop(); } });
+  assert.match(r.error, /止めている間に/); assert.deepEqual(r.back, { dir: s.record.cwd, sessionId: sid });
+  assert.ok(!fs.existsSync(path.join(w.homes.local, 'agent-work', 'repos', 'blog-worktrees', 'toban-abcd1234')));
+});
+
 test('動いている会話は、1つに決まるときだけ選ぶ', () => {
   const other = sid.replace('1', '2'), rec = (x) => ({ sessionId: sid, cwd: '/w', kind: 'interactive', ...x });
   const local = { place: 'local', sessionId: sid };
