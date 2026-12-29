@@ -4,7 +4,7 @@
 //   name    画面に出す名前
 //   run     起動コマンド。{ id: 会話のID（無ければ null）, resume: 続きから開くか } を受け取る
 //   resume  このPCで続きから開けるか
-//   models  選べるモデル [指定する値, 表示名]。older は「前の世代」、alias は前の版で覚えた名前の読み替え、retired は今は通じない名前
+//   models  選べるモデル [指定する値, 表示名]。older は「前の世代」、alias は前の版で覚えた名前の読み替え、listedOnly は一覧に無い名前を使わない
 //   efforts 選べるエフォート。effort はそれをコマンドの引数にする
 //   log     Claude Code の会話ログを残すか（確認待ちのカードに中身を出す）。configDir は、ログのある設定フォルダ（ホームからの位置）
 //   api     Claude Code を別の会社のモデルにつなぐ設定
@@ -37,7 +37,7 @@
       models: [['neon', 'Neon', ['xhigh', 'high', 'medium', 'low']], ['carbon', 'Carbon', ['high', 'medium', 'low']], ['hydrogen', 'Hydrogen', ['xhigh', 'high', 'medium', 'low']]]
         .flatMap(([slug, name, levels]) => levels.map((l) => [`gemini-4-${slug}-${l}`, `Gemini 4 ${name}（${l}）`]))
         .concat(['xhigh', 'high', 'medium', 'low'].map((l) => [`gemini-helium-${l}`, `Gemini Helium（${l}）`])),
-      retired: ['auto', 'pro', 'flash', 'flash-lite'], efforts: [],
+      listedOnly: true, efforts: [],
       help: 'Gemini は Antigravity CLI（agy）で動かします。入れてから、端末で agy を実行して Google にログインしてください: https://antigravity.google/docs/install/',
     },
     // DeepSeek が案内しているとおり、Claude Code の接続先を替えて動かす
@@ -53,6 +53,12 @@
     custom: { name: 'その他' },
   };
 
-  if (typeof module !== 'undefined' && module.exports) module.exports = { AGENTS };
-  else Object.assign(root, { AGENTS });
+  // 保存されたモデル名のうち、起動に使うもの。前の版の Gemini は一覧に無い名前も入力できたが、agy には通じない
+  const usableModel = (agent, model) => {
+    const a = AGENTS[agent];
+    return !a?.listedOnly || a.models.some(([value]) => value === model) ? model || '' : '';
+  };
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = { AGENTS, usableModel };
+  else Object.assign(root, { AGENTS, usableModel });
 })(typeof window !== 'undefined' ? window : globalThis);

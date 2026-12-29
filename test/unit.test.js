@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert');
 const { execFileSync, spawnSync } = require('node:child_process');
-const { localEnv, parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, choosePr, prScript, parsePrs, endSessionScript, issueTitleScript, limiter, remoteReadCommand, transcriptModel } = require('../src/spec');
+const { localEnv, parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, choosePr, prScript, parsePrs, endSessionScript, historyScript, parseHistory, issueTitleScript, limiter, remoteReadCommand, transcriptModel } = require('../src/spec');
 const { fileTarget, findPaths, imageType } = require('../src/links');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
 const { turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo } = require('../src/classify');
@@ -28,6 +28,7 @@ test('モデルとエフォートの指定を、種類ごとのオプション�
   assert.equal(cmd({ agent: 'codex', effort: 'low' }, { resume: true }), 'codex resume -c model_reasoning_effort=low');
   assert.equal(cmd({ agent: 'gemini', model: 'gemini-4-neon-high', effort: 'low' }), 'agy --model gemini-4-neon-high');
   assert.equal(cmd({ agent: 'gemini', model: 'pro' }, { resume: true }), 'agy --continue'); // 前の版で選んだ名前は使わない
+  assert.equal(cmd({ agent: 'gemini', model: 'gemini-2.5-pro' }), 'agy'); // 前の版で自由入力した、一覧に無い名前も使わない
   assert.equal(cmd({ agent: 'deepseek', sessionId: id, model: 'deepseek-v4-pro' }), `claude --session-id ${id}`); // モデルは環境変数で渡す
   assert.throws(() => cmd({ agent: 'toString' }), /不明なエージェント/);
   assert.equal(cmd({ agent: 'claude', model: 'opus[1m]' }), 'claude --model "opus[1m]"');
@@ -326,6 +327,28 @@ test('接続先のセッションを終了するコマンドは、名前を引�
   execFileSync('sh', ['-n'], { input: script });
   assert.match(script, /tmux -u kill-session -t '=toban-claude-1a2b3c'/);
   for (const bad of ['', "a'; rm -rf ~", 'a:b', 'a.b']) assert.throws(() => endSessionScript(bad));
+});
+
+test('接続先の履歴は、名前を検査し、読むだけのコマンドで取る', { skip: process.platform === 'win32' }, () => {
+  for (const bad of ['', "a'; rm -rf ~", 'a:b', 'a.b']) assert.throws(() => historyScript(bad));
+  const run = (body) => withFakeTmux(body, (PATH) => execFileSync('sh', ['-s'], { input: historyScript('sample 1'), env: { PATH }, stdio: 'pipe' }).toString());
+  const out = run(`case "$2" in display-message) echo 0;; *) printf '%s\\n' "$*" '' '';; esac`);
+  assert.deepEqual(parseHistory(out), { full: false, lines: ['-u capture-pane -p -e -S -8000 -t =sample 1:'] });
+  assert.throws(() => run('exit 1'));
+  assert.deepEqual(parseHistory('1\na\n\n\x1b[31mb\x1b[0m\n\x1b[39m  \n\n'), { full: true, lines: ['a', '', '\x1b[31mb\x1b[0m'] });
+});
+
+test('履歴を読むモードのキーを動きにする', () => {
+  const { readKey, readLines } = require('../src/reader');
+  const k = (key, more, prev) => readKey({ key, ...more }, prev);
+  const ctrl = { ctrlKey: true }, shift = { shiftKey: true };
+  assert.deepEqual(['j', 'k', 'ArrowDown', 'ArrowUp', 'PageUp', 'Home', 'End', 'q', 'i', 'Escape'].map((x) => k(x)), ['down', 'up', 'down', 'up', 'pageUp', 'top', 'bottom', 'exit', 'exit', 'exit']);
+  assert.deepEqual(['d', 'u', 'f', 'b'].map((x) => k(x, ctrl)), ['halfDown', 'halfUp', 'pageDown', 'pageUp']);
+  assert.equal(k('g'), 'g'); assert.equal(k('g', {}, 'g'), 'top'); assert.equal(k('g', {}, 'top'), 'g');
+  assert.equal(k('G', shift), 'bottom'); assert.equal(k('J'), 'down', 'CapsLock でも動く');
+  assert.equal(k('?', shift), 'help'); assert.equal(k('C', { ...ctrl, ...shift }), 'copy');
+  for (const [key, more] of [['x'], ['Enter'], ['j', ctrl], ['j', { altKey: true }], ['D', { ...ctrl, ...shift }]]) assert.equal(k(key, more), null);
+  assert.deepEqual(['down', 'halfUp', 'pageDown', 'top', 'exit'].map((a) => readLines(a, 40)), [1, -20, 38, null, null]);
 });
 
 test('端末のタイトルから会話の要約だけを取り出す', () => {

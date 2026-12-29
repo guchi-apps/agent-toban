@@ -35,7 +35,7 @@ main { order: 1; display: flex; flex-direction: column; min-width: 0; min-height
 #summary b { color: var(--wait); }
 /* 幅が足りないときは、更新ボタンを「更新」だけにして件数を残す */
 #update { flex: none; white-space: nowrap; }
-@media (max-width: 900px) { #update .long { display: none; } }
+@media (max-width: 900px) { #update .long { display: none; } #bar { gap: 2px; padding: 0 8px; } #bar .quiet { padding: 6px 7px; } }
 #cast-toggle, #open-deck, #settings { flex: none; white-space: nowrap; }
 /* 接続できない接続先があるときの印 */
 #settings { position: relative; }
@@ -236,10 +236,10 @@ legend { padding: 0; margin-bottom: 4px; color: var(--dim); }
 menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; margin: 18px 0 0; }
 
 /* ===== 設定 ===== */
-#dlg-settings { width: 560px; max-height: calc(100vh - 32px); padding: 0; box-shadow: 0 18px 60px rgb(0 0 0 / .5); }
-#dlg-settings[open] { display: flex; flex-direction: column; }
-#dlg-settings > header { display: flex; align-items: center; justify-content: space-between; padding: 12px 12px 12px 22px; border-bottom: 1px solid var(--line); }
-#dlg-settings h1 { margin: 0; }
+:is(#dlg-settings, #dlg-keys) { width: 560px; max-height: calc(100vh - 32px); padding: 0; box-shadow: 0 18px 60px rgb(0 0 0 / .5); }
+:is(#dlg-settings, #dlg-keys)[open] { display: flex; flex-direction: column; }
+:is(#dlg-settings, #dlg-keys) > header { display: flex; align-items: center; justify-content: space-between; padding: 12px 12px 12px 22px; border-bottom: 1px solid var(--line); }
+:is(#dlg-settings, #dlg-keys) h1 { margin: 0; }
 .set-body { min-height: 0; overflow-y: auto; padding: 0 22px 22px; }
 .set-body:focus { outline: none; }
 .set-body h2 { margin: 18px 0 7px; }
@@ -260,6 +260,25 @@ menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; margin: 1
 .seg button:hover { background: var(--raise); color: var(--ink); }
 .seg output { min-width: 34px; text-align: center; font-variant-numeric: tabular-nums; }
 #font-sample { margin: 0 12px 12px; padding: 8px 11px; background: var(--screen); border-radius: var(--r-xs); color: #d7dde6; font-family: var(--mono); white-space: nowrap; overflow: hidden; }
+
+/* ===== キー操作の一覧 ===== */
+#dlg-keys { width: 660px; }
+#dlg-keys dl { margin: 0; }
+#dlg-keys dl > div { display: flex; align-items: baseline; gap: 12px; padding: 6px 12px; }
+#dlg-keys dl > div + div { border-top: 1px solid var(--line); }
+#dlg-keys dt { flex: 0 0 52%; color: var(--dim); font-size: 12px; }
+#dlg-keys dd { flex: 1; min-width: 0; margin: 0; }
+kbd { font: 12px var(--mono); color: var(--ink); padding: 1px 6px; background: var(--raise); border-radius: var(--r-xs); white-space: nowrap; }
+
+/* ===== 履歴を読むモード ===== */
+.term.reading { overflow: hidden; }
+.term.at-end > .xterm { translate: 0 -30px; }
+.term.past { position: absolute; inset: 0 0 30px; z-index: 1; background: var(--screen); }
+.reader { position: absolute; inset: auto 0 0; z-index: 2; height: 30px; display: flex; align-items: center; gap: 12px; padding: 0 6px 0 12px; background: var(--raise); border-top: 1px solid var(--closed); font-size: 12px; white-space: nowrap; }
+.reader:focus { outline: none; }
+.reader .at { flex: 0 1 auto; min-width: 4.5em; overflow: hidden; text-overflow: ellipsis; user-select: text; }
+.reader .keys { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dim); text-align: right; }
+.reader button { flex: none; padding: 2px 8px; }
 
 /* ===== 端末のリンクから開くファイル ===== */
 .link-tip { position: absolute; z-index: 6; max-width: calc(100% - 16px); margin: 0; padding: 2px 8px; background: var(--raise); border: 1px solid var(--line); border-radius: var(--r-sm); font-size: 12px; overflow-wrap: anywhere; pointer-events: none; }

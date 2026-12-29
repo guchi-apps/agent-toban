@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
 const { AGENTS } = require('./agents');
-const { FIXED_BRANCHES, prArgs, parsePrRow, choosePr, prScript, parsePrs, buildLaunch, localEnv, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript, issueTitleScript, limiter, remoteReadCommand, FILE_MAX_BYTES, transcriptModel } = require('./spec');
+const { historyScript, parseHistory, FIXED_BRANCHES, prArgs, parsePrRow, choosePr, prScript, parsePrs, buildLaunch, localEnv, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript, issueTitleScript, limiter, remoteReadCommand, FILE_MAX_BYTES, transcriptModel } = require('./spec');
 const { fileTarget } = require('./links');
 const { createUpdater } = require('./updater');
 
@@ -162,6 +162,17 @@ ipcMain.handle('remote:end', (_e, host, name) => new Promise((resolve) => {
   try { args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), 'sh -s']; script = endSessionScript(name); } catch (e) { return resolve({ error: e.message }); }
   const child = execFile(sshPath(), args, { timeout: 20000, windowsHide: true }, (err, _out, stderr) => {
     resolve(err ? { error: sshError(stderr) || (err.killed ? '応答がありません（20秒で打ち切り）' : err.message) } : {});
+  });
+  child.stdin.on('error', () => {});
+  child.stdin.end(script);
+}));
+
+// 接続先の画面の履歴。{ full, lines } か { error } を返す
+ipcMain.handle('remote:history', (_e, host, name) => new Promise((resolve) => {
+  let args, script;
+  try { args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), 'sh -s']; script = historyScript(name); } catch (e) { return resolve({ error: e.message }); }
+  const child = execFile(sshPath(), args, { timeout: 20000, windowsHide: true, maxBuffer: 32 << 20 }, (err, stdout, stderr) => {
+    resolve(err ? { error: sshError(stderr) || (err.killed ? '応答がありません（20秒で打ち切り）' : err.message) } : parseHistory(stdout));
   });
   child.stdin.on('error', () => {});
   child.stdin.end(script);

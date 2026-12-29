@@ -74,6 +74,9 @@
     model: async () => '',
     deckOpen: async () => {}, deckLayout() {}, deckNav() {}, onDeckUrl() {}, onDeckError() {},
     endRemote: async () => ({}),
+    // 接続先の画面の履歴（docs は、さかのぼれる履歴が無いとき）
+    history: async (_h, name) => (name === 'missing' ? { full: true, lines: [] } : { full: false, lines: [`${b}Claude Code${r} ${d}（見本）${r}`, '',
+      ...Array.from({ length: 40 }, (_, i) => [`${g}●${r} 手順 ${i + 1}: 対象の部品を直しました`, `  ${d}src/components/part-${i + 1}.tsx${r}`, `  ${c}✓${r} テスト ${i + 3} 件が通りました`, '']).flat(), '> '] }),
     // 作業フォルダのPR（53 はマージ済み、61・80 は開いている）
     listPrs: async (_h, items) => items.map(({ dir }) => ({ ok: true, pr: { 'issue-53': { number: 57, state: 'merged' }, 'issue-61': { number: 62, state: 'open' }, 'issue-80': { number: 81, state: 'open' } }[dir.split('/').pop()] || null })),
     issueTitle: async (_h, i) => ({ 53: '一覧に使用中のモデル名を表示する', 61: 'CSVの列の並びを直す', 80: '一覧の余白を詰める', 82: '集計の単位を選べるようにする', 56: '記事一覧にページ送りを付ける', 78: 'CSVの取り込みで文字化けを直す' }[i.number] || null),

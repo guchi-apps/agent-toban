@@ -1,7 +1,7 @@
 'use strict';
 // ペインの設定から、実際に起動するコマンドを組み立てる（副作用なし・単体テスト対象）
 const { agentTitle } = require('./classify');
-const { AGENTS } = require('./agents');
+const { AGENTS, usableModel } = require('./agents');
 const HOST_RE = /^(?!-)[A-Za-z0-9._-]+(@[A-Za-z0-9._:-]+)?$/;
 const TMUX_RE = /^[^:.\x00-\x1f'"]+$/;
 const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -27,7 +27,7 @@ function remoteDir(dir) {
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/@-]*(\[[A-Za-z0-9]+\])?$/;
 const EFFORT_RE = /^[a-z]+$/;
 function modelOf(p) {
-  const model = AGENTS[p.agent]?.retired?.includes(p.model) ? '' : p.model || ''; // 前の版で選んだ、今は通じない名前は使わない
+  const model = usableModel(p.agent, p.model);
   if (model && !MODEL_RE.test(model)) throw new Error(`モデル名に使えない文字があります: ${model}`);
   return model;
 }
@@ -297,6 +297,26 @@ tmux -u kill-session -t ${t}
 `;
 }
 
+// 接続先の画面の履歴を読む（標準入力で sh に渡す）。読むだけで、tmux の設定にも、開いている画面にも触らない。
+// 1行目が全画面表示のプログラムを開いているか（0 / 1）、続きが色付きの履歴といまの画面
+const HISTORY_LINES = 8000;
+function historyScript(name) {
+  if (!TMUX_RE.test(name || '')) throw new Error(`tmux のセッション名に使えない文字があります: ${name}`);
+  const t = sq(`=${name}:`);
+  return `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin
+command -v tmux >/dev/null 2>&1 || { echo '接続先に tmux が見つかりません。' >&2; exit 1; }
+a=$(tmux -u display-message -p -t ${t} '#{alternate_on}' </dev/null) || exit 1
+printf '%s\\n' "$a"
+tmux -u capture-pane -p -e -S -${HISTORY_LINES} -t ${t} </dev/null
+`;
+}
+// 末尾の空行は、最後まで流したときに何も無い画面にならないよう落とす
+function parseHistory(out) {
+  const [full, ...lines] = String(out).split('\n');
+  while (lines.length && !lines.at(-1).replace(/\x1b\[[\d;:]*m/g, '').trim()) lines.pop();
+  return { full: full.trim() === '1', lines };
+}
+
 // IssueDeck が起こしたセッション（tmux 名が "<repo>-issue-<番号>"）なら、どの Issue かを返す。
 // owner は tmux の名前に無いので、作業フォルダの origin から取る
 function issueOf(name, originUrl) {
@@ -531,4 +551,4 @@ function remoteReadCommand(path, { tmux, dir } = {}) {
   return `${script}\n`;
 }
 
-module.exports = { FIXED_BRANCHES, prArgs, parsePrRow, choosePr, prScript, parsePrs, localEnv, transcriptModel, limiter, remoteReadCommand, FILE_MAX_BYTES, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+module.exports = { historyScript, parseHistory, HISTORY_LINES, FIXED_BRANCHES, prArgs, parsePrRow, choosePr, prScript, parsePrs, localEnv, transcriptModel, limiter, remoteReadCommand, FILE_MAX_BYTES, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

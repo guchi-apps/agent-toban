@@ -1,5 +1,5 @@
 'use strict';
-/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, AGENTS, turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo, fileTarget, findPaths, imageType, bridge */
+/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, AGENTS, usableModel, turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo, fileTarget, findPaths, imageType, readKey, readLines, bridge */
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const STATUS = { starting: '起動中', busy: '作業中', waiting: '確認待ち', ask: '指示待ち', review: 'レビュー中', merged: '完了', idle: '待機中', stopped: '停止', failed: '失敗' };
@@ -28,9 +28,11 @@ const placeText = (p) => (p.place === 'ssh' ? hostName(p.host) + (p.dir ? `  ${p
 /* ---------- ペイン ---------- */
 function addPane(pane) { state.panes.push(pane); mount(pane); layout(); focusPane(pane.id); start(pane, false); save(); }
 
-function mount(pane) {
+// エージェントの画面と、接続先の履歴を読む画面で同じ見た目・同じリンクの端末を作る
+function makeTerm(pane, more) {
   const term = new Terminal({
     allowProposedApi: true, theme: THEME, fontSize: state.fontSize, scrollback: 8000, minimumContrastRatio: 3,
+    ...more,
     fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono').trim(),
   });
   const fit = new FitAddon.FitAddon();
@@ -45,7 +47,12 @@ function mount(pane) {
     hover: (e, uri) => linkTip(pane, e, /^https?:/i.test(uri) ? uri : targetOf(pane, uri)),
     leave: () => linkTip(pane),
   };
-  term.registerLinkProvider({ provideLinks: (y, done) => done(pathLinks(pane, y)) });
+  term.registerLinkProvider({ provideLinks: (y, done) => done(pathLinks(pane, y, term)) });
+  return { term, fit };
+}
+
+function mount(pane) {
+  const { term, fit } = makeTerm(pane);
 
   const title = el('span', { className: 'title', textContent: pane.title, title: 'ダブルクリックで名前を変更' });
   const st = el('span', { className: 'st' });
@@ -64,14 +71,14 @@ function mount(pane) {
   term.open(box);
   box.terminal = term; // 中ボタンの自動スクロール（autoscroll.js）が使う
 
-  const v = { pane, term, fit, root, box, st, model, prBtn, used: '', polledModelAt: 0, title, closeBtn, endBtn, card: null, status: 'starting', running: false, lastOut: 0, quietSince: 0, over: null };
+  const v = { pane, term, fit, root, box, st, model, prBtn, used: '', polledModelAt: 0, title, closeBtn, endBtn, card: null, status: 'starting', running: false, lastOut: 0, quietSince: 0, over: null, reading: null };
   views.set(pane.id, v);
 
   term.onData((d) => { if (v.running) bridge.write(pane.id, d); });
   term.onResize(({ cols, rows }) => bridge.resize(pane.id, cols, rows));
   term.onTitleChange((s) => setTopic(pane, agentTitle(s, pane.tmux)));
   term.onBell(() => { if (v.running && v.status !== 'busy') alertUser(v, 'から通知があります'); });
-  term.textarea.addEventListener('focus', () => focusPane(pane.id, false));
+  term.textarea.addEventListener('focus', () => { focusPane(pane.id, false); v.reading?.bar.focus(); }); // 履歴を読んでいる間は端末に入力させない
   term.attachCustomKeyEventHandler((e) => keyInTerm(e, v));
   term.parser.registerOscHandler(52, copyFromTerm);
   // 右クリックはコピー・貼り付けに使うので、端末の中のプログラムへは渡さない
@@ -83,10 +90,11 @@ function mount(pane) {
   return v;
 }
 
-function refit(v) { if (v.root.offsetParent && views.has(v.pane.id)) { try { v.fit.fit(); } catch { /* 非表示中は測れない */ } } }
+function refit(v) { if (v.root.offsetParent && views.has(v.pane.id)) { try { v.fit.fit(); v.reading?.fit?.fit(); } catch { /* 非表示中は測れない */ } } }
 
 async function start(pane, resume) {
   const v = views.get(pane.id);
+  stopReading(v);
   v.over?.remove(); v.over = null;
   if (!resume) v.used = ''; // 新しい会話には、前のモデル名を残さない
   refit(v);
@@ -180,7 +188,7 @@ async function removePane(id, grab = true) {
   const local = v.pane.place !== 'ssh';
   await bridge.kill(id);
   if (!views.has(id)) return;
-  v.term.dispose(); v.root.remove(); views.delete(id);
+  stopReading(v); v.term.dispose(); v.root.remove(); views.delete(id);
   state.panes = state.panes.filter((p) => p.id !== id);
   if (focused === id) { focused = null; const next = orderedPanes()[0]; if (next) focusPane(next.id, grab); }
   layout(); save();
@@ -254,7 +262,11 @@ const lookingAt = (v) => focused === v.pane.id && document.hasFocus();
 function alertUser(v, what) { if (!lookingAt(v)) bridge.notify(v.pane.id, v.pane.title, `${v.pane.title}${what}`); }
 
 // 接続先の一覧で、失敗して画面だけが残っていると分かったレビュー
-const failedRemote = (p) => p.place === 'ssh' && !!remote.get(p.host)?.sessions?.some((s) => s.name === p.tmux && s.failed);
+// 一覧の取得に失敗している間は、最後に取れた一覧で判定する（表示が外れて、復旧後にもう一度通知しないように）
+const failedRemote = (p) => {
+  const r = p.place === 'ssh' && remote.get(p.host);
+  return !!r && !!(r.sessions || r.last)?.some((s) => s.name === p.tmux && s.failed);
+};
 
 function tick() {
   const now = Date.now();
@@ -376,7 +388,7 @@ function setModel(v, m) {
 }
 const sessionOf = (p) => (p.place === 'ssh' ? remote.get(p.host)?.sessions?.find((s) => s.name === p.tmux) : null);
 // 実際に使っているモデルが分からなければ、追加するときに指定した名前を出す
-const askedModel = (p) => (AGENTS[p.agent].retired?.includes(p.model) ? '' : p.model); // 今は通じない名前は起動に使われない
+const askedModel = (p) => usableModel(p.agent, p.model); // 起動に使われない名前は出さない
 const modelOf = (v) => modelLabel(v.used || sessionOf(v.pane)?.model || askedModel(v.pane));
 // 接続先の名札の色。このPCは灰色のまま、接続先は登録順に色を分ける
 const toneOf = (host) => { const i = state.hosts.findIndex((h) => h.target === host); return i < 0 ? '' : ` tone${i % 4}`; };
@@ -628,7 +640,7 @@ async function refreshHost(target) {
   remote.set(target, cur);
   const res = await bridge.listRemote(target);
   if (cur.stale) { cur.loading = false; return refreshHost(target); }
-  remote.set(target, res);
+  remote.set(target, res.sessions ? res : { ...res, last: cur.sessions || cur.last });
   if (res.sessions) closeGone(target, res.sessions);
   for (const s of res.sessions || []) {
     for (const p of state.panes) if (p.place === 'ssh' && p.host === target && p.tmux === s.name) { setRepo(p, s.repo); setTopic(p, s.topic); const v = views.get(p.id); if (v) setModel(v, s.model); }
@@ -989,7 +1001,9 @@ window.addEventListener('contextmenu', (e) => {
   e.preventDefault(); e.stopPropagation();
   const v = viewAt(e.target);
   if (v) {
-    if (v.term.hasSelection()) return copySelection(v);
+    const { term } = v.reading || v;
+    if (term.hasSelection()) return copySelection(term);
+    if (v.reading) return;
     v.term.focus(); return bridge.paste();
   }
   const field = e.target.closest?.('textarea, input:not([type=radio]):not([type=checkbox])');
@@ -1038,8 +1052,8 @@ async function pasteFiles(v, files) {
 // 接続先の相対パスは "./…" のまま渡し、接続先がいまいるフォルダから数える（cd していても合うように）
 const targetOf = (pane, raw) => fileTarget(raw, pane.place === 'ssh' ? '.' : pane.dir);
 // 行 y（1始まり）にかかる画像のパス。折り返した行はつなげて探し、文字の位置を画面の列に戻す（全角は2列）
-function pathLinks(pane, y) {
-  const term = views.get(pane.id).term, buf = term.buffer.active;
+function pathLinks(pane, y, term) {
+  const buf = term.buffer.active;
   let first = y - 1;
   while (first > 0 && buf.getLine(first)?.isWrapped) first--;
   let text = ''; const at = [];
@@ -1118,12 +1132,92 @@ $('#file-save').onclick = async () => {
 };
 $('#dlg-file').onclose = () => { shown = null; $('#file-img').removeAttribute('src'); };
 
+/* ---------- 履歴を読むモード ----------
+ * このPCの画面は、端末に残っている履歴をそのまま流す。接続先の画面は履歴が端末に残らないので、
+ * 接続先から写しを取り、読むだけの端末を上に重ねる。
+ * 読んでいる間は入力の焦点を下の帯（bar）に置き、キー・貼り付け・日本語入力をエージェントへ届かせない */
+let heldKey = null; // 終わるのに使ったキー。押しっぱなしの続きがエージェントに届かないよう、離すまで捨てる
+function toggleReading() {
+  const v = focused && views.get(focused); if (!v) return;
+  if (!$('#deck').hidden) closeDeck();
+  if (v.reading) stopReading(v, true); else startReading(v);
+}
+async function startReading(v) {
+  const where = el('span', { className: 'at' }); where.setAttribute('role', 'status');
+  const bar = el('div', { className: 'reader', tabIndex: -1 }, el('b', { textContent: '履歴' }), where,
+    el('span', { className: 'keys', textContent: 'j / k 行　Ctrl+D / U 半画面　gg / G 先頭・末尾　? 一覧' }),
+    el('button', { textContent: '戻る（q）', onclick: () => stopReading(v, true) }));
+  bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', '履歴を読んでいます。q で入力に戻ります');
+  const ssh = v.pane.place === 'ssh';
+  const r = v.reading = { term: v.term, bar, where, msg: ssh ? '読み込んでいます…' : '', prev: null, fit: null, box: null, watch: null };
+  v.box.classList.add('reading'); v.box.append(bar); bar.focus();
+  if (ssh) {
+    const res = await bridge.history(v.pane.host, v.pane.tmux).catch((e) => ({ error: cleanErr(e) }));
+    if (v.reading !== r) return;
+    r.msg = res.error ? `履歴を読めませんでした。${res.error}` : res.full ? NO_HISTORY : '';
+    if (r.msg) return drawReading(v);
+    const { term, fit } = makeTerm(v.pane, { disableStdin: true, cursorInactiveStyle: 'none', scrollback: 10000 });
+    const box = el('div', { className: 'term past' });
+    v.box.insertBefore(box, bar);
+    term.open(box); box.terminal = term;
+    term.textarea.addEventListener('focus', () => { focusPane(v.pane.id, false); bar.focus(); });
+    Object.assign(r, { term, fit, box });
+    refit(v);
+    term.write(res.lines.join('\r\n'));
+  }
+  r.watch = r.term.onRender(() => drawReading(v)); // 流れた・新しい出力が来た、のどちらでも描き直される
+  drawReading(v);
+}
+const NO_HISTORY = 'この画面には、さかのぼれる履歴がありません';
+function drawReading(v) {
+  const r = v.reading; if (!r) return;
+  const { type, baseY, viewportY } = r.term.buffer.active;
+  const back = baseY - viewportY;
+  // このPCの画面は帯が最後の行に重なるので、末尾にいる間だけ上へずらす（下が空いている画面では、先頭の行が隠れるだけなのでずらさない）
+  const full = baseY > 0 || r.term.buffer.active.cursorY >= r.term.rows - 3;
+  v.box.classList.toggle('at-end', v.pane.place !== 'ssh' && !back && full);
+  const text = r.msg || (type === 'alternate' || !baseY ? NO_HISTORY : !back ? '末尾' : !viewportY ? '先頭' : `${back}行前`);
+  if (r.where.textContent !== text) r.where.textContent = r.where.title = text;
+}
+// grab: 入力の焦点を必ず端末へ戻すか。人の操作以外で終わるときは、帯に焦点があったときだけ戻す
+function stopReading(v, grab) {
+  const r = v.reading; if (!r) return;
+  const had = grab || r.bar.contains(document.activeElement);
+  v.reading = null;
+  r.watch?.dispose();
+  if (r.box) { r.term.dispose(); r.box.remove(); } else v.term.scrollToBottom();
+  r.bar.remove(); v.box.classList.remove('reading', 'at-end');
+  if (had) v.term.focus();
+}
+function keyInReading(e, v) {
+  const r = v.reading, act = readKey(e, r.prev);
+  if (['Shift', 'Control'].includes(e.key)) return;
+  r.prev = act;
+  if (!act) return;
+  e.preventDefault(); e.stopPropagation();
+  if (act === 'exit') { heldKey = e.code; return stopReading(v, true); }
+  if (act === 'help') return showKeys();
+  if (act === 'copy') { if (r.term.hasSelection()) copySelection(r.term); return; }
+  const n = readLines(act, r.term.rows);
+  if (n) r.term.scrollLines(n);
+  else if (act === 'top') r.term.scrollToTop();
+  else if (act === 'bottom') r.term.scrollToBottom();
+}
+
 /* ---------- キー操作・表示設定 ---------- */
+const showKeys = () => $('#dlg-keys').showModal();
+$('#keys').onclick = showKeys;
+// 閉じたあと、焦点が閉じた一覧の中に残るとキーが誰にも届かない。読んでいる最中は帯へ、そうでなければ端末へ戻す
+$('#dlg-keys').addEventListener('close', () => {
+  if (document.activeElement && $('#dlg-keys').contains(document.activeElement)) document.activeElement.blur();
+  const v = focused && views.get(focused);
+  if (v?.reading) v.reading.bar.focus();
+});
 function shortcut(e) {
   if (e.isComposing || !e.ctrlKey || e.altKey) return false;
   if (e.shiftKey) {
-    const f = { KeyN: openNew, KeyB: toggleCast, KeyD: toggleDeck }[e.code];
-    if (f) { f(); return true; }
+    const f = { KeyN: openNew, KeyB: toggleCast, KeyD: toggleDeck, KeyH: toggleReading, Slash: showKeys }[e.code];
+    if (f) { if (!(e.repeat && f === toggleReading)) f(); return true; }
   }
   // 切り替えは開いているものだけを、右の一覧の並び順で
   if (e.key === 'Tab' && state.panes.length) {
@@ -1135,12 +1229,18 @@ function shortcut(e) {
 }
 window.addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
-  if (shortcut(e)) { e.preventDefault(); e.stopPropagation(); }
+  if (e.repeat && e.code === heldKey) { e.preventDefault(); e.stopPropagation(); return; }
+  heldKey = null;
+  if (shortcut(e)) { e.preventDefault(); e.stopPropagation(); return; }
+  const v = focused && views.get(focused);
+  // 一覧を閉じた直後などで焦点がどこにも無い・ボタンに残っていても、読んでいる間のキーは帯へ。ほかの入力欄の文字入力は邪魔しない
+  if (v?.reading && (v.box.contains(e.target) || !e.target.closest?.('input, textarea, select, [contenteditable]'))) keyInReading(e, v);
 }, true);
-function copySelection(v) { bridge.copy(v.term.getSelection()); v.term.clearSelection(); }
+window.addEventListener('keyup', (e) => { if (e.code === heldKey) heldKey = null; }, true);
+function copySelection(term) { bridge.copy(term.getSelection()); term.clearSelection(); }
 function keyInTerm(e, v) {
   if (e.type !== 'keydown') return !(e.key === 'Enter' && e.shiftKey);
-  if (e.ctrlKey && !e.altKey && e.code === 'KeyC' && (e.shiftKey || v.term.hasSelection())) { if (v.term.hasSelection()) copySelection(v); e.preventDefault(); return false; }
+  if (e.ctrlKey && !e.altKey && e.code === 'KeyC' && (e.shiftKey || v.term.hasSelection())) { if (v.term.hasSelection()) copySelection(v.term); e.preventDefault(); return false; }
   if (e.ctrlKey && !e.altKey && e.code === 'KeyV') {
     if (e.shiftKey) { e.preventDefault(); bridge.paste(); }
     return false; // Ctrl+V はブラウザ標準の貼り付けに任せる
@@ -1149,7 +1249,7 @@ function keyInTerm(e, v) {
   return true;
 }
 function drawFont() { $('#font-size').textContent = state.fontSize; $('#font-sample').style.fontSize = `${state.fontSize}px`; }
-function font(d) { state.fontSize = Math.min(24, Math.max(8, state.fontSize + d)); for (const v of views.values()) { v.term.options.fontSize = state.fontSize; refit(v); } drawFont(); save(); }
+function font(d) { state.fontSize = Math.min(24, Math.max(8, state.fontSize + d)); for (const v of views.values()) { v.term.options.fontSize = state.fontSize; if (v.reading) v.reading.term.options.fontSize = state.fontSize; refit(v); } drawFont(); save(); }
 $('#font-down').onclick = () => font(-1);
 $('#font-up').onclick = () => font(1);
 function drawDeckPlace() {
