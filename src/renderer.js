@@ -1258,9 +1258,11 @@ function copySelection(term) { bridge.copy(term.getSelection()); term.clearSelec
 function keyInTerm(e, v) {
   if (e.type !== 'keydown') return !(e.key === 'Enter' && e.shiftKey);
   if (e.ctrlKey && !e.altKey && e.code === 'KeyC' && (e.shiftKey || v.term.hasSelection())) { if (v.term.hasSelection()) copySelection(v.term); e.preventDefault(); return false; }
-  if (e.ctrlKey && !e.altKey && e.code === 'KeyV') {
-    if (e.shiftKey) { e.preventDefault(); bridge.paste(); }
-    return false; // Ctrl+V はブラウザ標準の貼り付けに任せる
+  // 音声入力などがキー操作を代わりに送ると、e.code が空で届くので keyCode でも見る
+  if (e.ctrlKey && !e.altKey && (e.code === 'KeyV' || (!e.code && e.keyCode === 86))) {
+    // ブラウザ標準の貼り付けは Windows で効かないことがあるので、Shift の有無によらず自分で貼る。
+    // preventDefault で標準の方を止めて、二重に貼らないようにする
+    e.preventDefault(); bridge.paste(); return false;
   }
   if (e.key === 'Enter' && e.shiftKey && !e.isComposing) { e.preventDefault(); if (v.running) bridge.write(v.pane.id, '\n'); return false; }
   return true;
