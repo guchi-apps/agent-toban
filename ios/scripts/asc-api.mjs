@@ -10,7 +10,7 @@ import { createPrivateKey, sign } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 
 const BUNDLE_ID = 'com.gucchii.agenttoban';
-const APP_NAME = 'Agent Toban';
+const APP_NAME = 'Agent Pit';
 
 const b64 = (v) => Buffer.from(JSON.stringify(v)).toString('base64url');
 
@@ -46,6 +46,11 @@ async function prepare() {
   if (!id) {
     id = (await request('POST', '/v1/bundleIds', { data: { type: 'bundleIds', attributes: { identifier: BUNDLE_ID, name: APP_NAME, platform: 'IOS' } } })).data;
     console.log(`Bundle ID ${BUNDLE_ID} を登録しました`);
+  } else if (id.attributes.name !== APP_NAME) {
+    // 改名前に登録した名前をそろえる。名前は配布に関係しないので、直せなくても続ける
+    await request('PATCH', `/v1/bundleIds/${id.id}`, { data: { type: 'bundleIds', id: id.id, attributes: { name: APP_NAME } } })
+      .then(() => console.log(`Bundle ID の登録名を ${APP_NAME} に直しました`))
+      .catch((e) => console.log(`::warning::Bundle ID の登録名を直せませんでした: ${e.message}`));
   }
   // App ID の接頭辞は Team ID。署名の指定に使う
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `team=${id.attributes.seedId}\n`);
@@ -74,7 +79,7 @@ async function distribute(version, build) {
   const found = await waitFor('ビルドの処理', 40, async () => {
     const b = await findBuild(app.id, version, build);
     const state = b?.attributes.processingState;
-    if (state === 'FAILED' || state === 'INVALID') throw new Error(`ビルドの処理が ${state} で終わりました`);
+    if (state === 'FAILED' || state === 'INVALID') throw new Error(`ビルドの処理が ${state} で終わりました。同じ番号は上げ直せないので、原因を直してから「Run workflow」で新しく実行してください`);
     return state === 'VALID' && b;
   });
   const groups = (await request('GET', `/v1/apps/${app.id}/betaGroups?limit=200`)).data.filter((g) => g.attributes.isInternalGroup);
