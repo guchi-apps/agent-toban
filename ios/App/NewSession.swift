@@ -160,15 +160,19 @@ struct NewSessionView: View {
     private func loadRepos() async {
         repos = []
         repoNotice = nil
+        loadingRepos = false
         guard form.mode == "repo", let host else { return }
         loadingRepos = true
-        defer { loadingRepos = false }
+        // SSH の実行は取り消しても最後まで進む。取り消された読み込みは、次の読み込みの表示を書き換えない
         do {
-            repos = try await store.repos(on: host)
-        } catch is CancellationError {
+            let list = try await store.repos(on: host)
+            guard !Task.isCancelled else { return }
+            repos = list
         } catch {
+            guard !Task.isCancelled else { return }
             repoNotice = "一覧を取れませんでした。「owner/repo」か URL を入力しても始められます。\(error.localizedDescription)"
         }
+        loadingRepos = false
     }
 
     private func start() {
