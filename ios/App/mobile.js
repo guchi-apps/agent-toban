@@ -79,8 +79,9 @@ exit 0
     // Windows 版の tailText と同じく、見えている画面の空でない行を末尾から40行
     const tail = trimLines(visible).filter((l) => l.trim()).slice(-40).join('\n');
     const info = spec.pendingFromTranscript(log);
-    // IssueDeck の計画・質問は、返事を待つあいだ端末に選択肢が出ない。会話ログか一覧の印で待ちを知る
-    const issueWaiting = !!session.issue && (session.waits || ['plan', 'question'].includes(info?.kind) || !!info?.waits);
+    // IssueDeck の計画・質問は、返事を待つあいだ端末に選択肢が出ない。会話ログで待ちを知る。
+    // 一覧の印は開いたあと更新されないので、会話ログを読めないときにだけ使う
+    const issueWaiting = !!session.issue && (log.trim() ? ['plan', 'question'].includes(info?.kind) || !!info?.waits : session.waits);
     const status = session.status === 'failed' ? 'failed' : turnState(issueWaiting ? 'waiting' : classify(tail), { agent: session.agent, pr: null });
     const waiting = status === 'waiting';
     let found = waiting ? choices(tail) : null;

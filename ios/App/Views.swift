@@ -236,17 +236,20 @@ struct SessionView: View {
         sending = true
         notice = nil
         Task {
+            var ask = false
             do {
                 switch try await work() {
                 case .sent: break
                 case .changed: notice = "画面が変わったので送りませんでした。内容を確かめて、もう一度押してください。"
-                case .needsConfirm: confirmSend = true
+                case .needsConfirm: ask = true
                 }
                 await load()
             } catch {
                 notice = "送れなかった可能性があります。画面を確かめてください。\(error.localizedDescription)"
             }
             sending = false
+            // 送信中のうちに出すと、すぐ「このまま送る」を押したときに送られない
+            if ask { confirmSend = true }
         }
     }
 }

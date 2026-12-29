@@ -593,3 +593,9 @@ test('iPhone版の入力は、名前とキーを検査して、文章の制御�
   assert.throws(() => mobile.textScript('a', ' \n'), /文章がありません/);
   assert.doesNotMatch(mobile.textScript('a', "it's\x1b[201~x"), /\x1b/);
 });
+test('iPhone版は、IssueDeck で答えたあとに一覧の古い印で確認待ちにし続けない', () => {
+  const session = phoneSession({ waits: true, issue: { repo: 'example/blog', number: 5 } });
+  const done = `${askUser(false)}\n${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1' }] } })}`;
+  assert.equal(mobile.parseScreen(screenOut('> ', askUser(false)), 'N', session).status, 'waiting');
+  assert.equal(mobile.parseScreen(screenOut('> ', done), 'N', session).status, 'ask');
+});
