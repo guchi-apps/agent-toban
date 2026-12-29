@@ -1221,7 +1221,8 @@ window.addEventListener('keydown', (e) => {
   heldKey = null;
   if (shortcut(e)) { e.preventDefault(); e.stopPropagation(); return; }
   const v = focused && views.get(focused);
-  if (v?.reading && (v.box.contains(e.target) || e.target === document.body)) keyInReading(e, v);
+  // 一覧を閉じた直後などで焦点がどこにも無い・ボタンに残っていても、読んでいる間のキーは帯へ。ほかの入力欄の文字入力は邪魔しない
+  if (v?.reading && (v.box.contains(e.target) || !e.target.closest?.('input, textarea, select, [contenteditable]'))) keyInReading(e, v);
 }, true);
 window.addEventListener('keyup', (e) => { if (e.code === heldKey) heldKey = null; }, true);
 function copySelection(term) { bridge.copy(term.getSelection()); term.clearSelection(); }
