@@ -175,6 +175,8 @@ const copyImage = (page) => page.evaluate(async () => {
     // 履歴を読むモード: キーだけで流し、その間のキーと貼り付けはエージェントへ送らない
     const at = () => page.locator('.pane.focus .reader .at').innerText();
     const first = async (i) => Number((await page.locator('.pane').nth(i).locator('.term:not(:has(.term)) .xterm-rows').innerText()).match(/row-(\d+)/)?.[1]);
+    await page.keyboard.press('Enter'); // 中ボタンの確認で入った残りの文字（貼り付け）を送って、入力欄を空にする
+    await until('入力欄が空になる', async () => /GOT:from-term[\s\S]*❯\s*$/.test(await text(page, 0)));
     await page.keyboard.press('Control+Shift+H');
     await until('履歴を読み始める', async () => (await at()) === '末尾');
     const bottom = await first(0);

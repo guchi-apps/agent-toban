@@ -1195,6 +1195,12 @@ function keyInReading(e, v) {
 /* ---------- キー操作・表示設定 ---------- */
 const showKeys = () => $('#dlg-keys').showModal();
 $('#keys').onclick = showKeys;
+// 閉じたあと、焦点が閉じた一覧の中に残るとキーが誰にも届かない。読んでいる最中は帯へ、そうでなければ端末へ戻す
+$('#dlg-keys').addEventListener('close', () => {
+  if (document.activeElement && $('#dlg-keys').contains(document.activeElement)) document.activeElement.blur();
+  const v = focused && views.get(focused);
+  if (v?.reading) v.reading.bar.focus();
+});
 function shortcut(e) {
   if (e.isComposing || !e.ctrlKey || e.altKey) return false;
   if (e.shiftKey) {
