@@ -1,0 +1,107 @@
+import Foundation
+import JavaScriptCore
+
+struct Issue: Codable, Hashable {
+    var repo: String
+    var number: Int
+}
+
+/// 接続先の tmux のセッション1件（mobile.js の describe と同じ形）
+struct Session: Codable, Hashable, Identifiable {
+    var name: String
+    var path: String
+    var activity: Double
+    var issue: Issue?
+    var waits: Bool
+    var agent: Bool
+    var title: String
+    var group: String
+    var model: String
+    var status: String
+    var statusText: String
+    var todo: Bool
+
+    var id: String { name }
+}
+
+struct Choice: Codable, Hashable {
+    var key: String
+    var label: String
+}
+
+/// エージェントの画面（mobile.js の parseScreen と同じ形）
+struct Screen: Codable, Equatable {
+    var history: String
+    var status: String
+    var statusText: String
+    var question: String
+    var options: [Choice]
+    var confirm: String
+    var note: String
+    var detailTitle: String
+    var detail: String
+}
+
+struct ScriptError: LocalizedError {
+    var message: String
+    var errorDescription: String? { message }
+}
+
+/// Windows 版と共有する src/ の JavaScript と、mobile.js を読み込んで呼ぶ
+@MainActor
+final class SharedScripts {
+    static let shared = SharedScripts()
+    private let context = JSContext()!
+
+    private init() {
+        // src/ は node の形（require / module.exports）なので、その分だけ用意する
+        context.evaluateScript("var __mods = {}; function require(name) { return __mods[name.split('/').pop()]; }")
+        for name in ["classify", "agents", "spec", "mobile"] {
+            guard let url = Bundle.main.url(forResource: name, withExtension: "js"),
+                  let source = try? String(contentsOf: url, encoding: .utf8) else {
+                fatalError("\(name).js がアプリに入っていません。")
+            }
+            context.evaluateScript("(function () { var module = { exports: {} }, exports = module.exports;\n\(source)\n;__mods['\(name)'] = module.exports; })();")
+            if let exception = context.exception {
+                fatalError("\(name).js を読み込めません: \(exception)")
+            }
+        }
+    }
+
+    private func call(_ function: String, _ arguments: [Any]) throws -> JSValue {
+        context.exception = nil
+        let api = context.objectForKeyedSubscript("__mods")?.objectForKeyedSubscript("mobile")
+        let result = api?.invokeMethod(function, withArguments: arguments)
+        if let exception = context.exception {
+            context.exception = nil
+            throw ScriptError(message: exception.objectForKeyedSubscript("message")?.toString() ?? "\(exception)")
+        }
+        guard let result else { throw ScriptError(message: "\(function) を実行できません。") }
+        return result
+    }
+
+    private func string(_ function: String, _ arguments: [Any]) throws -> String {
+        try call(function, arguments).toString()
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, _ function: String, _ arguments: [Any]) throws -> T {
+        let value = try call(function, arguments)
+        guard let json = context.objectForKeyedSubscript("JSON")?.invokeMethod("stringify", withArguments: [value])?.toString() else {
+            throw ScriptError(message: "\(function) の結果を読めません。")
+        }
+        return try JSONDecoder().decode(type, from: Data(json.utf8))
+    }
+
+    private func object<T: Encodable>(_ value: T) throws -> Any {
+        try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
+    }
+
+    func listScript() throws -> String { try string("listScript", []) }
+    func parseList(_ output: String) throws -> [Session] { try decode([Session].self, "parseList", [output]) }
+    func screenScript(_ session: Session, nonce: String) throws -> String { try string("screenScript", [try object(session), nonce]) }
+    func parseScreen(_ output: String, nonce: String, session: Session) throws -> Screen {
+        try decode(Screen.self, "parseScreen", [output, nonce, try object(session)])
+    }
+    func textScript(_ name: String, text: String) throws -> String { try string("textScript", [name, text]) }
+    func keyScript(_ name: String, key: String) throws -> String { try string("keyScript", [name, key]) }
+}

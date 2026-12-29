@@ -554,3 +554,42 @@ test('IssueDeck のセッションは、開いていなくても計画・質問�
     fs.appendFileSync(log, call('q1', 'AskUserQuestion')); assert.deepEqual(waits(), [true, false]);
   } finally { fs.rmSync(h, { recursive: true, force: true }); }
 });
+
+/* ---------- iPhone 版の手順（ios/App/mobile.js） ---------- */
+const mobile = require('../ios/App/mobile');
+const screenOut = (visible, log = '') => `${visible}\n\n@@NH\n${visible}\n\n@@NL\n${log}`;
+const phoneSession = (more) => ({ name: 's', path: '~', status: 'idle', agent: true, waits: false, issue: null, ...more });
+const askUser = (multiSelect) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'AskUserQuestion', input: { questions: [{ question: 'どれにしますか', multiSelect, options: [{ label: 'A' }, { label: 'B' }] }] } }] } });
+
+test('iPhone版は require の無い環境でも src/ と一緒に読み込める', () => {
+  const vm = require('node:vm');
+  const context = vm.createContext({});
+  vm.runInContext("var __mods = {}; function require(name) { return __mods[name.split('/').pop()]; }", context);
+  for (const [name, file] of [['classify', 'src/classify.js'], ['agents', 'src/agents.js'], ['spec', 'src/spec.js'], ['mobile', 'ios/App/mobile.js']]) {
+    const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+    vm.runInContext(`(function () { var module = { exports: {} }, exports = module.exports;\n${source}\n;__mods['${name}'] = module.exports; })();`, context);
+  }
+  assert.equal(vm.runInContext("__mods.mobile.parseList('@@S|a|0|~\\n> \\n@@END\\n')[0].status", context), 'idle');
+});
+test('iPhone版の一覧は、返事待ちの IssueDeck を確認待ちにして「あなたの番」に出す', () => {
+  const [s] = mobile.parseList('@@S|blog-issue-5|0|~/a\n@@O|https://github.com/example/blog.git\n@@W|\n✻ Pondering… (3s)\n@@END\n');
+  assert.equal(s.status, 'waiting');
+  assert.equal(s.todo, true);
+  assert.equal(s.title, '#5 blog');
+});
+test('iPhone版は、返事待ちの本文の番号と、複数選ぶ質問をボタンにしない', () => {
+  const list = '計画:\n1. 直す\n2. 試す';
+  const waiting = mobile.parseScreen(screenOut(list), 'N', phoneSession({ waits: true, issue: { repo: 'example/blog', number: 5 } }));
+  assert.equal(waiting.status, 'waiting');
+  assert.deepEqual(waiting.options, []);
+  const prompt = 'Do you want to proceed?\n❯ 1. Yes\n  2. No';
+  assert.equal(mobile.parseScreen(screenOut(prompt), 'N', phoneSession()).options.length, 2);
+  assert.equal(mobile.parseScreen(screenOut(prompt, askUser(false)), 'N', phoneSession()).options.length, 2);
+  assert.deepEqual(mobile.parseScreen(screenOut(prompt, askUser(true)), 'N', phoneSession()).options, []);
+});
+test('iPhone版の入力は、名前とキーを検査して、文章の制御文字を落とす', () => {
+  assert.throws(() => mobile.keyScript("a'b", '1'), /使えない文字/);
+  assert.throws(() => mobile.keyScript('a', 'C-c'), /送れないキー/);
+  assert.throws(() => mobile.textScript('a', ' \n'), /文章がありません/);
+  assert.doesNotMatch(mobile.textScript('a', "it's\x1b[201~x"), /\x1b/);
+});

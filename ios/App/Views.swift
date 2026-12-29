@@ -1,0 +1,312 @@
+import SwiftUI
+import UIKit
+
+private let background = Color(red: 0.047, green: 0.059, blue: 0.078)
+/// 人の操作が要るものにだけ使う
+private let amber = Color(red: 0.902, green: 0.741, blue: 0.384)
+
+private func statusColor(_ status: String) -> Color {
+    switch status {
+    case "waiting": return amber
+    case "busy": return .green
+    case "failed": return .red
+    default: return .secondary
+    }
+}
+
+/* 一覧 */
+
+struct SessionList: View {
+    @EnvironmentObject private var store: Store
+    @Environment(\.scenePhase) private var phase
+    @State private var settings = false
+
+    var body: some View {
+        List {
+            if store.hosts.isEmpty {
+                Section {
+                    Text("接続先を追加すると、そこで動いているエージェントがここに出ます。")
+                    Button("接続先を追加") { settings = true }
+                }
+            }
+            ForEach(store.hosts) { host in
+                if let error = store.lists[host.id]?.error {
+                    Section(host.name) {
+                        Text(error).foregroundStyle(.red)
+                    }
+                }
+            }
+            if !store.todo.isEmpty {
+                Section("あなたの番") {
+                    ForEach(store.todo) { row in link(row) }
+                }
+            }
+            ForEach(store.groups, id: \.name) { group in
+                Section(group.name) {
+                    ForEach(group.rows) { row in link(row) }
+                }
+            }
+            if !store.hosts.isEmpty && store.groups.isEmpty {
+                Text(store.hosts.allSatisfy { store.lists[$0.id]?.loaded == true } ? "動いているエージェントはありません" : "確認しています…")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(background)
+        .navigationTitle("Agent Toban")
+        .toolbar {
+            Button { settings = true } label: { Image(systemName: "gearshape") }
+                .accessibilityLabel("設定")
+        }
+        .refreshable { await store.refresh() }
+        .task(id: "\(phase == .active):\(store.hosts.count)") {
+            guard phase == .active else { return }
+            while !Task.isCancelled {
+                await store.refresh()
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
+        .sheet(isPresented: $settings) { SettingsView() }
+    }
+
+    private func link(_ row: Row) -> some View {
+        NavigationLink(value: row) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(row.session.title).lineLimit(2)
+                HStack(spacing: 8) {
+                    Circle().fill(statusColor(row.session.status)).frame(width: 8, height: 8)
+                    Text(row.session.statusText).foregroundStyle(statusColor(row.session.status))
+                    Text(row.host.name)
+                    Text(row.session.model).lineLimit(1)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/* エージェントの画面と返事 */
+
+struct SessionView: View {
+    let row: Row
+
+    @EnvironmentObject private var store: Store
+    @Environment(\.scenePhase) private var phase
+    @State private var screen: Screen?
+    @State private var error: String?
+    @State private var notice: String?
+    @State private var text = ""
+    @State private var sending = false
+    @State private var confirmSend = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Text(screen?.history ?? (error == nil ? "読み込んでいます…" : ""))
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                    Color.clear.frame(height: 1).id("end")
+                }
+                .defaultScrollAnchor(.bottom)
+                .onChange(of: screen?.history) { old, _ in
+                    if old == nil { proxy.scrollTo("end", anchor: .bottom) }
+                }
+            }
+            if let error { banner(error, .red) }
+            if let notice { banner(notice, .secondary) }
+            if let screen, screen.status == "waiting" { card(screen) }
+            input
+        }
+        .background(background)
+        .navigationTitle(row.session.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Text(screen?.statusText ?? row.session.statusText)
+                .font(.caption)
+                .foregroundStyle(statusColor(screen?.status ?? row.session.status))
+        }
+        .task(id: phase == .active) {
+            guard phase == .active else { return }
+            while !Task.isCancelled {
+                await load()
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+        .confirmationDialog("確認待ちの画面です", isPresented: $confirmSend, titleVisibility: .visible) {
+            Button("このまま送る") { send(force: true) }
+            Button("やめる", role: .cancel) {}
+        } message: {
+            Text("文章を送ると、最後の Enter で選択肢が決まることがあります。")
+        }
+    }
+
+    private func banner(_ message: String, _ color: Color) -> some View {
+        Text(message)
+            .font(.caption)
+            .foregroundStyle(color)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+    }
+
+    private func card(_ screen: Screen) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(screen.detailTitle.isEmpty ? "確認待ち" : screen.detailTitle)
+                .font(.headline)
+                .foregroundStyle(amber)
+            if !screen.question.isEmpty { Text(screen.question).font(.subheadline) }
+            if !screen.detail.isEmpty {
+                ScrollView {
+                    Text(screen.detail)
+                        .font(.caption)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 140)
+            }
+            if !screen.note.isEmpty { Text(screen.note).font(.caption).foregroundStyle(.secondary) }
+            ForEach(screen.options, id: \.self) { choice in
+                Button {
+                    choose(choice, seen: screen)
+                } label: {
+                    Text(choice.label).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.bordered)
+                .disabled(sending)
+            }
+        }
+        .padding(12)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(amber, lineWidth: 1))
+        .padding(.horizontal, 8)
+    }
+
+    private var input: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            Button("Esc") {
+                act { try await store.escape(row); return .sent }
+            }
+            .buttonStyle(.bordered)
+            .disabled(sending)
+            .accessibilityLabel("中断（Esc）")
+            TextField("指示を送る", text: $text, axis: .vertical)
+                .lineLimit(1...5)
+                .textFieldStyle(.roundedBorder)
+            Button {
+                send(force: false)
+            } label: {
+                Image(systemName: "paperplane.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(sending || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityLabel("送信")
+        }
+        .padding(8)
+    }
+
+    private func load() async {
+        do {
+            screen = try await store.screen(row)
+            error = nil
+        } catch is CancellationError {
+        } catch {
+            self.error = error.localizedDescription
+            // 古い画面の選択肢を押せないようにする
+            screen?.options = []
+        }
+    }
+
+    private func choose(_ choice: Choice, seen: Screen) {
+        act { try await store.choose(choice, in: row, seen: seen) }
+    }
+
+    private func send(force: Bool) {
+        let message = text
+        act {
+            let result = try await store.send(message, to: row, force: force)
+            if case .sent = result, text == message { text = "" }
+            return result
+        }
+    }
+
+    private func act(_ work: @escaping @MainActor () async throws -> SendResult) {
+        guard !sending else { return }
+        sending = true
+        notice = nil
+        Task {
+            do {
+                switch try await work() {
+                case .sent: break
+                case .changed: notice = "画面が変わったので送りませんでした。内容を確かめて、もう一度押してください。"
+                case .needsConfirm: confirmSend = true
+                }
+                await load()
+            } catch {
+                notice = "送れなかった可能性があります。画面を確かめてください。\(error.localizedDescription)"
+            }
+            sending = false
+        }
+    }
+}
+
+/* 設定 */
+
+struct SettingsView: View {
+    @EnvironmentObject private var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var target = ""
+    @State private var port = "22"
+    @State private var publicKey = ""
+
+    private var valid: Bool {
+        SSHHost.isValid(target: target) && (Int(port).map { (1...65535).contains($0) } ?? false)
+            && !store.hosts.contains { $0.target == target && $0.port == Int(port) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if !store.hosts.isEmpty {
+                    Section("接続先（左へはらうと削除）") {
+                        ForEach(store.hosts) { host in
+                            VStack(alignment: .leading) {
+                                Text(host.name)
+                                Text(host.target).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .onDelete { offsets in
+                            offsets.map { store.hosts[$0] }.forEach(store.remove)
+                        }
+                    }
+                }
+                Section("接続先を追加") {
+                    TextField("表示名（サブPC）", text: $name)
+                    TextField("ユーザー名@ホスト名", text: $target)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.asciiCapable)
+                    TextField("ポート", text: $port).keyboardType(.numberPad)
+                    Button("追加") {
+                        store.add(SSHHost(name: name.isEmpty ? target : name, target: target, port: Int(port) ?? 22))
+                        dismiss()
+                    }
+                    .disabled(!valid)
+                }
+                Section {
+                    Text(publicKey).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    Button("公開鍵をコピー") { UIPasteboard.general.string = publicKey }
+                } header: {
+                    Text("このアプリの公開鍵")
+                } footer: {
+                    Text("Tailscale SSH の接続先では登録は要りません。それ以外は、接続先の ~/.ssh/authorized_keys にこの1行を足してください。")
+                }
+            }
+            .navigationTitle("設定")
+            .toolbar { Button("閉じる") { dismiss() } }
+            .onAppear { publicKey = (try? AppKey.publicLine()) ?? "鍵を作れませんでした" }
+        }
+    }
+}
