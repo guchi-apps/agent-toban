@@ -87,6 +87,14 @@
     const full = found.size === 1 ? [...found.values()][0] : null;
     return { repo: full || m[1], issue: full && m[2] ? { repo: full, number: Number(m[2]) } : null };
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = { classify, choices, confirmText, agentTitle, modelLabel, sessionRepo };
-  else { root.sessionRepo = sessionRepo; root.modelLabel = modelLabel; root.classify = classify; root.choices = choices; root.confirmText = confirmText; root.agentTitle = agentTitle; }
+  // 手が止まっているとき（idle・done）に、一覧と見出しへ出す状態。それ以外は元の状態のまま返す。
+  //   agent  AI のエージェントか（ただの端末は「待機中」のまま）
+  //   pr     作業ブランチのPR { number, state: 'open' | 'merged' }。無ければ null、まだ調べていなければ undefined
+  function turnState(status, { agent, pr } = {}) {
+    if (status !== 'idle' && status !== 'done') return status;
+    if (!agent || pr === undefined) return 'idle';
+    return pr ? { open: 'review', merged: 'merged' }[pr.state] : 'ask';
+  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = { turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo };
+  else { root.sessionRepo = sessionRepo; root.turnState = turnState; root.modelLabel = modelLabel; root.classify = classify; root.choices = choices; root.confirmText = confirmText; root.agentTitle = agentTitle; }
 })(typeof window !== 'undefined' ? window : globalThis);

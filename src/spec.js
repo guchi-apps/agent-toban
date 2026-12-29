@@ -266,11 +266,18 @@ f=$(ls -t "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/"$d"/*.jsonl 2>/dev/nu
 esac
 # Claude Code が使っているモデル。セッション名から会話を引き、本体の最後の応答を読む
 c=\${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+f=
 r=$(ls -t "$c"/sessions/*.json 2>/dev/null | while IFS= read -r x; do grep -qF -- "\\"tmux\\":\\"\${l%%|*}:" "$x" && { printf %s "$x"; break; }; done)
 if [ -n "$r" ]; then
 i=$(sed -n 's/.*"sessionId":"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$r")
 f=$(ls -t "$c"/projects/*/"$i".jsonl 2>/dev/null | head -n 1)
 [ -n "$i" ] && [ -n "$f" ] && printf '@@M|%s\\n' "$(tail -c ${TRANSCRIPT_BYTES} "$f" | LC_ALL=C grep -a -v '"isSidechain":true' | LC_ALL=C sed -n 's/.*"message":{"model":"\\([^"<]*\\)".*/\\1/p' | tail -n 1)"
+fi
+# 計画・質問に答えていないか。IssueDeck のセッションは返事を待つあいだ画面に選択肢が出ないので、会話ログで知る
+[ -n "$f" ] || case \${l%%|*} in *-issue-*) f=$(ls -t "$c"/projects/"$(printf '%s' "$p" | sed 's/[^A-Za-z0-9]/-/g')"/*.jsonl 2>/dev/null | head -n 1) ;; esac
+if [ -n "$f" ]; then
+i=$(tail -c ${TRANSCRIPT_BYTES} "$f" | LC_ALL=C grep -a -o '"type":"tool_use","id":"[^"]*","name":"\\(ExitPlanMode\\|AskUserQuestion\\)"' | tail -n 1 | cut -d '"' -f 8)
+[ -n "$i" ] && ! tail -c ${TRANSCRIPT_BYTES} "$f" | LC_ALL=C grep -a -qF "\\"tool_use_id\\":\\"$i\\"" && echo '@@W|'
 fi
 tmux -u capture-pane -p -t "=\${l%%|*}:" </dev/null 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15
 done
@@ -324,6 +331,8 @@ function parseSessions(out) {
       if (topic) s.topic = topic;
     } else if (line.startsWith('@@M|') && list.length && !list[list.length - 1].tail.length) {
       if (line.length > 4) list[list.length - 1].model = line.slice(4);
+    } else if (line === '@@W|' && list.length && !list[list.length - 1].tail.length) {
+      if (list[list.length - 1].issue) list[list.length - 1].waits = true;
     } else if (line.startsWith('@@P|') && list.length && !list[list.length - 1].tail.length) {
       const s = list[list.length - 1], topic = s.topic || promptTitle(line.slice(4));
       if (topic) s.topic = topic;
@@ -347,6 +356,58 @@ function issueTitleScript({ repo, number } = {}) {
   const r = repoOf(repo);
   if (!r || r !== repo || !Number.isInteger(number) || number < 1) throw new Error('Issue の指定が正しくありません。');
   return `PATH=$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin\ngh api ${sq(`repos/${r}/issues/${number}`)} --jq .title </dev/null\n`;
+}
+
+/* ---------- 作業ブランチのPR ---------- */
+// 常設のブランチは、公開用のPRを拾ってしまうので調べない（既定のブランチも除く）
+const FIXED_BRANCHES = ['main', 'master', 'develop'];
+const PR_JQ = '.[] | [.number, .state, (.merged_at != null), .head.sha] | @tsv';
+const prArgs = (repo, branch) => ['api', '-X', 'GET', `repos/${repo}/pulls`, '-f', 'state=all', '-f', `head=${repo.split('/')[0]}:${branch}`, '-f', 'per_page=20', '--jq', PR_JQ];
+// rows は新しい順。開いているPRを優先し、無ければマージ済みのもの。
+// マージのあとに手元で進んだ（ahead）なら、そのPRはもう今の作業を表さない
+function choosePr(rows) {
+  const open = rows.find((r) => r.state === 'open'), hit = open || rows.find((r) => r.merged && !r.ahead);
+  return hit ? { number: hit.number, state: open ? 'open' : 'merged' } : null;
+}
+function parsePrRow(line) {
+  const [number, state, merged, sha] = line.split('\t');
+  return /^\d+$/.test(number) && sha ? { number: Number(number), state, merged: merged === 'true', sha } : null;
+}
+// 接続先の作業フォルダ（items: [{ dir, repo }]）のPRをまとめて調べる（標準入力で sh に渡す）。
+// 調べ終えたものだけ @@E を出す。gh の失敗は「PRなし」と区別し、画面側は前の結果を残す
+function prScript(items) {
+  const calls = items.map(({ dir, repo }, i) => {
+    if (repoOf(repo) !== repo || !dir || /[\x00-\x1f]/.test(dir)) throw new Error('PR を調べるフォルダの指定が正しくありません。');
+    return `( pr ${i} ${remoteDir(dir)} ${sq(repo)} )`;
+  });
+  return `PATH=$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin
+pr() {
+cd "$2" 2>/dev/null && b=$(git symbolic-ref -q --short HEAD 2>/dev/null) || { echo "@@E|$1"; return; }
+case $b in ${FIXED_BRANCHES.join('|')}) echo "@@E|$1"; return ;; esac
+[ "origin/$b" = "$(git rev-parse --abbrev-ref origin/HEAD 2>/dev/null)" ] && { echo "@@E|$1"; return; }
+o=$(gh api -X GET "repos/$3/pulls" -f state=all -f "head=\${3%%/*}:$b" -f per_page=20 --jq ${sq(PR_JQ)} </dev/null 2>/dev/null) || return
+printf '%s\\n' "$o" | while IFS= read -r l; do
+[ -n "$l" ] || continue
+h=\${l##*[!0-9a-f]}; a=
+git cat-file -e "$h^{commit}" 2>/dev/null && ! git merge-base --is-ancestor HEAD "$h" 2>/dev/null && a=ahead
+printf '@@R|%s|%s|%s\\n' "$1" "$a" "$l"
+done
+echo "@@E|$1"
+}
+${calls.join('\n')}
+exit 0
+`;
+}
+// 結果は items と同じ並び。ok でないものは調べられなかった
+function parsePrs(out, count) {
+  const list = Array.from({ length: count }, () => ({ ok: false, rows: [] }));
+  for (const line of String(out || '').split(/\r?\n/)) {
+    const m = line.match(/^@@([RE])\|(\d+)(?:\|(ahead)?\|(.*))?$/), at = m && list[Number(m[2])];
+    if (!at) continue;
+    if (m[1] === 'E') at.ok = true;
+    else { const r = parsePrRow(m[4] || ''); if (r) at.rows.push({ ...r, ahead: !!m[3] }); }
+  }
+  return list.map(({ ok, rows }) => (ok ? { ok, pr: choosePr(rows) } : { ok }));
 }
 
 // 原因の行（設定ファイルの行番号など）は最終行より前に出るので、末尾の数行をまとめて見せる
@@ -462,4 +523,4 @@ function remoteReadCommand(path, { tmux, dir } = {}) {
   return `${script}\n`;
 }
 
-module.exports = { localEnv, transcriptModel, limiter, remoteReadCommand, FILE_MAX_BYTES, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };
+module.exports = { FIXED_BRANCHES, prArgs, parsePrRow, choosePr, prScript, parsePrs, localEnv, transcriptModel, limiter, remoteReadCommand, FILE_MAX_BYTES, promptTitle, issueTitleScript, endSessionScript, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, originRepo, checkOrigin, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, issueOf, githubRepo, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, sshError, buildLaunch, localPrep, remotePrep, repoOf, agentCommand, sshArgs, remoteDir, parseSessions, LIST_SCRIPT };

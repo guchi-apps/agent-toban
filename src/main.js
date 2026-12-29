@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
 const { AGENTS } = require('./agents');
-const { buildLaunch, localEnv, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript, issueTitleScript, limiter, remoteReadCommand, FILE_MAX_BYTES, transcriptModel } = require('./spec');
+const { FIXED_BRANCHES, prArgs, parsePrRow, choosePr, prScript, parsePrs, buildLaunch, localEnv, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript, issueTitleScript, limiter, remoteReadCommand, FILE_MAX_BYTES, transcriptModel } = require('./spec');
 const { fileTarget } = require('./links');
 const { createUpdater } = require('./updater');
 
@@ -177,6 +177,37 @@ ipcMain.handle('issue:title', (_e, host, issue) => titleSlot(() => new Promise((
   child.stdin.on('error', () => {});
   child.stdin.end(script);
 })));
+
+// 作業ブランチのPR。items は [{ dir, repo }]、結果は同じ並びの [{ ok, pr }]。host が無ければこのPC
+const quietRun = (file, args) => new Promise((resolve, reject) => {
+  execFile(file, args, { timeout: 20000, windowsHide: true }, (err, stdout) => (err ? reject(err) : resolve(stdout.trim())));
+});
+async function localPr({ dir, repo }) {
+  const none = { ok: true, pr: null }, run = (...a) => quietRun('git', ['-C', String(dir), ...a]);
+  const branch = await run('symbolic-ref', '-q', '--short', 'HEAD').catch(() => '');
+  if (!branch || FIXED_BRANCHES.includes(branch) || githubRepo(`https://github.com/${repo}`) !== repo) return none;
+  if (await run('rev-parse', '--abbrev-ref', 'origin/HEAD').catch(() => '') === `origin/${branch}`) return none;
+  let out;
+  try { out = await quietRun('gh', prArgs(repo, branch)); } catch { return { ok: false }; }
+  const rows = out.split(/\r?\n/).map(parsePrRow).filter(Boolean);
+  for (const r of rows) {
+    const known = await run('cat-file', '-e', `${r.sha}^{commit}`).then(() => true, () => false);
+    r.ahead = known && !(await run('merge-base', '--is-ancestor', 'HEAD', r.sha).then(() => true, () => false));
+  }
+  return { ok: true, pr: choosePr(rows) };
+}
+ipcMain.handle('pr:list', async (_e, host, items) => {
+  const failed = items.map(() => ({ ok: false }));
+  if (!host) return Promise.all(items.map((x) => localPr(x).catch(() => ({ ok: false }))));
+  let args, script;
+  try { args = ['-T', '-o', 'BatchMode=yes', ...sshArgs(host), 'sh -s']; script = prScript(items); } catch { return failed; }
+  return new Promise((resolve) => {
+    // 途中で時間切れになっても、調べ終えた分は使う
+    const child = execFile(sshPath(), args, { timeout: 60000, windowsHide: true, maxBuffer: 4 << 20 }, (_err, stdout) => resolve(parsePrs(stdout, items.length)));
+    child.stdin.on('error', () => {});
+    child.stdin.end(script);
+  });
+});
 
 // 選択肢に出すリポジトリの一覧。host が無ければこのPCの gh、あれば接続先の gh で取る。
 // 取れない理由は reason（nogh / auth / other）で返し、画面が案内を出し分ける

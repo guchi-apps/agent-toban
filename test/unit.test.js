@@ -1,10 +1,10 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert');
 const { execFileSync, spawnSync } = require('node:child_process');
-const { localEnv, parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, endSessionScript, issueTitleScript, limiter, remoteReadCommand, transcriptModel } = require('../src/spec');
+const { localEnv, parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, choosePr, prScript, parsePrs, endSessionScript, issueTitleScript, limiter, remoteReadCommand, transcriptModel } = require('../src/spec');
 const { fileTarget, findPaths, imageType } = require('../src/links');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
-const { classify, choices, confirmText, agentTitle, modelLabel, sessionRepo } = require('../src/classify');
+const { turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
 
 // 起動コマンドは sh -c の中で tmux を呼ぶので、偽物はシェル関数ではなく実行ファイルにする
@@ -435,4 +435,55 @@ test('IssueDeck のセッション名から、まとめ先のリポジトリを�
   assert.deepEqual(sessionRepo('blog-issue-4', [...known, 'other/blog']), { repo: 'blog', issue: null });
   assert.equal(sessionRepo('blog-issue-4', ['example/blog', 'Example/Blog']).issue.number, 4);
   for (const name of ['scratch', 'toban-claude-1a2b3c', 'blog-issue-x', '', undefined]) assert.equal(sessionRepo(name, known), null, String(name));
+});
+test('手が止まっているときの状態は、エージェントかどうかとPRで決まる', () => {
+  for (const s of ['idle', 'done']) {
+    assert.equal(turnState(s, { agent: true, pr: null }), 'ask');
+    assert.equal(turnState(s, { agent: true, pr: { number: 1, state: 'open' } }), 'review');
+    assert.equal(turnState(s, { agent: true, pr: { number: 1, state: 'merged' } }), 'merged');
+    assert.equal(turnState(s, { agent: true }), 'idle'); // まだ調べていない
+    assert.equal(turnState(s, { agent: false, pr: null }), 'idle');
+  }
+  for (const s of ['busy', 'waiting', 'stopped', 'starting']) assert.equal(turnState(s, { agent: true, pr: { number: 1, state: 'merged' } }), s);
+});
+test('PRは、開いているものを優先し、マージのあとに進んだものは使わない', () => {
+  const merged = { number: 5, state: 'closed', merged: true }, closed = { number: 6, state: 'closed', merged: false }, open = { number: 4, state: 'open', merged: false };
+  assert.deepEqual(choosePr([merged, open]), { number: 4, state: 'open' });
+  assert.deepEqual(choosePr([closed, merged]), { number: 5, state: 'merged' });
+  assert.equal(choosePr([{ ...merged, ahead: true }, closed]), null);
+  assert.equal(choosePr([]), null);
+});
+test('接続先の作業フォルダから、ブランチのPRを調べる', { skip: process.platform === 'win32' }, () => {
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-pr-'));
+  const env = { PATH: process.env.PATH, HOME: h, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const git = (...a) => execFileSync('git', a, { env, stdio: 'pipe' }).toString().trim();
+  const make = (name, branch) => { git('init', '-q', '-b', branch, path.join(h, name)); git('-C', path.join(h, name), 'commit', '-q', '--allow-empty', '-m', 'a'); return git('-C', path.join(h, name), 'rev-parse', 'HEAD'); };
+  try {
+    const sha = make("it's", 'issue-1'); make('ahead', 'issue-2'); make('base', 'develop'); make('broken', 'issue-3'); make('none', 'issue-4');
+    const old = git('-C', path.join(h, 'ahead'), 'rev-parse', 'HEAD');
+    git('-C', path.join(h, 'ahead'), 'commit', '-q', '--allow-empty', '-m', 'b');
+    // 手元に無いコミット（PR側だけが進んだ）は、マージ済みとして扱う
+    const gh = `gh() { case "$*" in *'head=o:issue-1 '*) printf '9\\tclosed\\ttrue\\t${sha}\\n' ;; *issue-2*) printf '8\\tclosed\\ttrue\\t${old}\\n' ;; *issue-3*) return 1 ;; *issue-4*) ;; *issue-5*) printf '7\\tclosed\\ttrue\\t${'a'.repeat(40)}\\n' ;; *) printf '1\\topen\\tfalse\\t${sha}\\n' ;; esac; }`;
+    make('behind', 'issue-5');
+    const items = ["it's", 'ahead', 'base', 'broken', 'none', 'behind', 'missing'].map((d) => ({ dir: `~/${d}`, repo: 'o/r' }));
+    const out = execFileSync('sh', ['-s'], { input: `${gh}\n${prScript(items)}`, env }).toString();
+    const no = { ok: true, pr: null };
+    assert.deepEqual(parsePrs(out, items.length), [{ ok: true, pr: { number: 9, state: 'merged' } }, no, no, { ok: false }, no, { ok: true, pr: { number: 7, state: 'merged' } }, no]);
+    for (const bad of [{ dir: 'a\nb', repo: 'o/r' }, { dir: '~/a', repo: 'o/r;ls' }, { dir: '', repo: 'o/r' }]) assert.throws(() => prScript([bad]));
+  } finally { fs.rmSync(h, { recursive: true, force: true }); }
+});
+test('IssueDeck のセッションは、開いていなくても計画・質問の返事待ちが分かる', { skip: process.platform === 'win32' }, () => {
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'toban-wait-'));
+  const log = path.join(h, 'projects', '-w-r-issue-1', 's.jsonl');
+  const stub = 'git() { echo https://github.com/o/r.git; }; tmux() { case "$*" in *list-sessions*) printf "r-issue-1|1|/w/r-issue-1\\nr-issue-2|1|/w/r-issue-2\\n" ;; *capture-pane*) echo "esc to interrupt" ;; esac; }';
+  const waits = () => parseSessions(execFileSync('sh', ['-c', `${stub}\n${LIST_SCRIPT}`], { env: { PATH: process.env.PATH, HOME: h, CLAUDE_CONFIG_DIR: h } }).toString()).map((s) => !!s.waits);
+  const call = (id, name) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input: {} }] } }) + '\n';
+  const result = (id) => JSON.stringify({ type: 'user', message: { content: [{ tool_use_id: id, type: 'tool_result', content: 'ok' }] } }) + '\n';
+  try {
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    fs.writeFileSync(log, call('b1', 'Bash')); assert.deepEqual(waits(), [false, false]);
+    fs.appendFileSync(log, call('p1', 'ExitPlanMode')); assert.deepEqual(waits(), [true, false]);
+    fs.appendFileSync(log, result('p1')); assert.deepEqual(waits(), [false, false]);
+    fs.appendFileSync(log, call('q1', 'AskUserQuestion')); assert.deepEqual(waits(), [true, false]);
+  } finally { fs.rmSync(h, { recursive: true, force: true }); }
 });

@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('bridge', {
   listRemote: (host) => ipc.invoke('remote:list', host),
   endRemote: (host, name) => ipc.invoke('remote:end', host, name),
   issueTitle: (host, issue) => ipc.invoke('issue:title', host, issue),
+  listPrs: (host, items) => ipc.invoke('pr:list', host, items),
   listRepos: (host) => ipc.invoke('repos:list', host),
   model: (pane) => ipc.invoke('transcript:model', pane),
   pending: (pane) => ipc.invoke('transcript:pending', pane),
