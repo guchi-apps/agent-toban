@@ -1,0 +1,98 @@
+import XCTest
+@testable import AgentToban
+
+@MainActor
+final class TobanTests: XCTestCase {
+    private func demoRow() async throws -> (Store, Row) {
+        let store = Store(runner: DemoRunner(), hosts: [DemoRunner.host])
+        await store.refresh()
+        XCTAssertNil(store.lists[DemoRunner.host.id]?.error)
+        let row = try XCTUnwrap(store.todo.first)
+        return (store, row)
+    }
+
+    func testListIsReadBySharedScripts() async throws {
+        let (store, row) = try await demoRow()
+        XCTAssertEqual(row.session.name, "toban-claude-1a2b3c")
+        XCTAssertEqual(row.session.status, "waiting")
+        XCTAssertEqual(row.session.model, "Claude Opus 5.6")
+        XCTAssertEqual(store.groups.map(\.name), ["blog", "booking", "tools"])
+    }
+
+    func testScreenHasChoices() async throws {
+        let (store, row) = try await demoRow()
+        let screen = try await store.screen(row)
+        XCTAssertEqual(screen.options.map(\.label), ["1. Yes", "2. No"])
+        XCTAssertFalse(screen.confirm.isEmpty)
+    }
+
+    func testTextNeedsConfirmWhileWaiting() async throws {
+        let (store, row) = try await demoRow()
+        let result = try await store.send("続けて", to: row)
+        guard case .needsConfirm = result else { return XCTFail("確認せずに送った") }
+    }
+
+    func testBadSessionNameIsRejected() {
+        XCTAssertThrowsError(try SharedScripts.shared.keyScript("a'; rm -rf ~", key: "1"))
+        XCTAssertThrowsError(try SharedScripts.shared.keyScript("ok", key: "C-c"))
+    }
+
+    func testHostTarget() {
+        XCTAssertTrue(SSHHost.isValid(target: "me@100.64.0.1"))
+        XCTAssertFalse(SSHHost.isValid(target: "subpc"))
+        XCTAssertFalse(SSHHost.isValid(target: "-o@x y"))
+    }
+
+    func testPublicKeyLine() throws {
+        // シミュレータの Keychain が使えない環境では確かめられない
+        guard let line = try? AppKey.publicLine() else { throw XCTSkip("Keychain が使えません") }
+        XCTAssertTrue(line.hasPrefix("ssh-ed25519 "))
+    }
+
+    /// 本物の sshd につなぐ。CI が 127.0.0.1 に立てたときだけ動く（認証なしは断られ、アプリの鍵で入る）
+    func testRealSSH() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let user = environment["SSH_USER"], let keys = environment["SSH_KEYS"],
+              let port = environment["SSH_PORT"].flatMap(Int.init) else { throw XCTSkip("試験用の sshd がありません") }
+        try (try AppKey.publicLine() + "\n").write(toFile: keys, atomically: true, encoding: .utf8)
+        let host = SSHHost(name: "test", target: "\(user)@127.0.0.1", port: port)
+        HostKeys.forget(host)
+        defer { HostKeys.forget(host) }
+
+        // 段階ごとの時間を記録に残す（遅くなったら気づけるように）
+        var last = Date()
+        func lap(_ step: String) {
+            print("SSH_TIME \(step) \(String(format: "%.2f", Date().timeIntervalSince(last)))s")
+            last = Date()
+        }
+        let runner = SSHRunner()
+        let first = try await runner.run("echo こんにちは\n", on: host)
+        XCTAssertEqual(first.stdout, "こんにちは\n")
+        XCTAssertNotNil(HostKeys.known(host))
+        lap("接続して1回目")
+        _ = try await runner.run("true\n", on: host)
+        lap("同じ接続で2回目")
+        // 同じ接続を使い回し、大きな出力も欠けずに受け取る
+        let large = try await runner.run("head -c 1000000 /dev/zero | tr '\\0' a\n", on: host)
+        XCTAssertEqual(large.stdout.count, 1_000_000)
+        lap("1MB")
+        do {
+            _ = try await runner.run("echo だめでした >&2; exit 3\n", on: host)
+            XCTFail("失敗が伝わらない")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "だめでした")
+        }
+        lap("失敗の手順")
+        await runner.disconnect()
+
+        // 覚えた確認鍵と違えば、つながない
+        HostKeys.remember("ssh-ed25519 AAAA", for: host)
+        do {
+            _ = try await SSHRunner().run("true\n", on: host)
+            XCTFail("確認鍵が違うのにつないだ")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, SSHFailure.hostKeyChanged.localizedDescription)
+        }
+        lap("確認鍵の違い")
+    }
+}

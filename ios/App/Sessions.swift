@@ -1,0 +1,140 @@
+import Foundation
+
+struct HostSessions: Identifiable {
+    var host: SSHHost
+    var sessions: [Session] = []
+    var error: String?
+    var loaded = false
+
+    var id: UUID { host.id }
+}
+
+struct Row: Identifiable, Hashable {
+    var host: SSHHost
+    var session: Session
+
+    var id: String { "\(host.id):\(session.name)" }
+}
+
+/// 送った結果。確認の画面が変わっていたら送らない
+enum SendResult {
+    case sent
+    case changed
+    /// 確認待ちの画面へ文章を送ると、Enter が選択肢の決定になりうる
+    case needsConfirm
+}
+
+@MainActor
+final class Store: ObservableObject {
+    @Published private(set) var hosts: [SSHHost] = []
+    @Published private(set) var lists: [UUID: HostSessions] = [:]
+
+    private let runner: Runner
+    private let persist: Bool
+
+    init(runner: Runner = SSHRunner(), hosts: [SSHHost]? = nil) {
+        self.runner = runner
+        persist = hosts == nil
+        if let hosts {
+            self.hosts = hosts
+        } else if let data = UserDefaults.standard.data(forKey: "hosts"),
+                  let saved = try? JSONDecoder().decode([SSHHost].self, from: data) {
+            self.hosts = saved
+        }
+    }
+
+    private func save() {
+        guard persist, let data = try? JSONEncoder().encode(hosts) else { return }
+        UserDefaults.standard.set(data, forKey: "hosts")
+    }
+
+    func add(_ host: SSHHost) {
+        hosts.append(host)
+        save()
+    }
+
+    func remove(_ host: SSHHost) {
+        hosts.removeAll { $0.id == host.id }
+        lists[host.id] = nil
+        HostKeys.forget(host)
+        save()
+    }
+
+    func disconnect() {
+        guard let ssh = runner as? SSHRunner else { return }
+        Task { await ssh.disconnect() }
+    }
+
+    /* 一覧 */
+
+    func refresh() async {
+        await withTaskGroup(of: Void.self) { group in
+            for host in hosts {
+                group.addTask { await self.refresh(host) }
+            }
+        }
+    }
+
+    private func refresh(_ host: SSHHost) async {
+        var list = lists[host.id] ?? HostSessions(host: host)
+        do {
+            let output = try await runner.run(try SharedScripts.shared.listScript(), on: host)
+            list.sessions = try SharedScripts.shared.parseList(output.stdout).sorted { $0.name < $1.name }
+            list.error = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            list.error = error.localizedDescription
+        }
+        list.loaded = true
+        if hosts.contains(where: { $0.id == host.id }) { lists[host.id] = list }
+    }
+
+    private var rows: [Row] {
+        hosts.flatMap { host in (lists[host.id]?.sessions ?? []).map { Row(host: host, session: $0) } }
+    }
+
+    /// 「あなたの番」。確認待ちが先
+    var todo: [Row] {
+        let list = rows.filter { $0.session.todo }
+        return list.filter { $0.session.status == "waiting" } + list.filter { $0.session.status != "waiting" }
+    }
+
+    /// リポジトリごと。分からないものは末尾の「その他」
+    var groups: [(name: String, rows: [Row])] {
+        Dictionary(grouping: rows, by: { $0.session.group })
+            .map { (name: $0.key, rows: $0.value) }
+            .sorted { a, b in
+                if (a.name == "その他") != (b.name == "その他") { return b.name == "その他" }
+                return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+    }
+
+    /* 画面と入力 */
+
+    func screen(_ row: Row) async throws -> Screen {
+        // 開いている間に状態や IssueDeck の待ちが変わるので、一覧の最新を使う
+        let session = lists[row.host.id]?.sessions.first { $0.name == row.session.name } ?? row.session
+        let nonce = UUID().uuidString
+        let output = try await runner.run(try SharedScripts.shared.screenScript(session, nonce: nonce), on: row.host)
+        return try SharedScripts.shared.parseScreen(output.stdout, nonce: nonce, session: session)
+    }
+
+    /// 選択肢を押す。押した時点と違う確認になっていたら送らない
+    func choose(_ choice: Choice, in row: Row, seen: Screen) async throws -> SendResult {
+        let now = try await screen(row)
+        guard now.confirm == seen.confirm, now.options.contains(choice) else { return .changed }
+        _ = try await runner.run(try SharedScripts.shared.keyScript(row.session.name, key: choice.key), on: row.host)
+        return .sent
+    }
+
+    func send(_ text: String, to row: Row, force: Bool = false) async throws -> SendResult {
+        if !force, try await screen(row).status == "waiting" { return .needsConfirm }
+        _ = try await runner.run(try SharedScripts.shared.textScript(row.session.name, text: text), on: row.host)
+        return .sent
+    }
+
+    func escape(_ row: Row) async throws {
+        _ = try await runner.run(try SharedScripts.shared.keyScript(row.session.name, key: "Escape"), on: row.host)
+    }
+}
