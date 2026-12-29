@@ -13,6 +13,8 @@
     pane('busy', 'tools · Claude Code', 'claude', 'me@subpc', '~/apps/tools', { repo: 'example/tools' }),
     pane('done', 'booking · Codex', 'codex', '', 'D:\\work\\booking', { model: 'gpt-6.3-astra' }),
     pane('idle', 'tools · Gemini', 'gemini', '', 'D:\\work\\tools'),
+    pane('deepseek', 'blog · DeepSeek', 'deepseek', 'me@subpc', '~/apps/blog', { repo: 'example/blog', model: 'deepseek-v4-pro' }),
+    pane('missing', 'docs · Gemini', 'gemini', 'me@subpc', '~/apps/docs', { repo: 'example/docs' }),
     pane('stop', '画像の一括変換', 'custom', '', 'D:\\work\\images'),
   ];
   const script = {
@@ -29,6 +31,9 @@
       setTimeout(() => onData('done', `\r\x1b[K• 12月分を集計し、summary.csv に保存しました。\r\n\r\n  食費      48,210円\r\n  光熱費    17,935円\r\n\r\n  \x1b]8;;file://pc/D:/work/booking/report/chart.svg\x1b\\\x1b[4;34mグラフを開く\x1b[0m\x1b]8;;\x1b\\　report/chart.svg\r\n\r\n› `), 2000);
     },
     idle: () => onData('idle', `${b}Gemini${r} ${d}（見本）${r}\r\n\r\n何をしますか？\r\n> `),
+    deepseek: () => onData('deepseek', `${b}Claude Code${r} ${d}（見本・DeepSeek V4 Pro）${r}\r\n\r\n> `),
+    // 接続先にコマンドが無いとき（src/spec.js の remoteRun が出す表示）
+    missing: () => onData('missing', `bash: agy: command not found\r\n\r\nコマンドが見つかりません。${AGENTS.gemini.help}\r\nEnter キーを押すと閉じます。`),
     stop: () => { onData('stop', '120 / 340 件を変換しました\r\nエラー: 空き容量が足りません\r\n'); setTimeout(() => onExit('stop', 1), 300); },
   };
   // 確認待ちのカードに出す中身（会話ログから読んだ体）
@@ -63,6 +68,7 @@
     endRemote: async () => ({}),
     issueTitle: async (_h, i) => ({ 56: '記事一覧にページ送りを付ける', 78: 'CSVの取り込みで文字化けを直す' }[i.number] || null),
     listRemote: async (h) => (h === 'me@macmini' ? { error: 'connect to host macmini port 22: Connection timed out' } : { sessions: [
+      { name: 'deepseek', path: '~/apps/blog', repo: 'example/blog', tail: tail.none }, { name: 'missing', path: '~/apps/docs', repo: 'example/docs', tail: tail.none },
       { name: 'busy', model: 'claude-sonnet-5-6', path: '~/apps/tools', repo: 'example/tools', topic: '一覧の余白を詰める', tail: tail.run }, { name: 'wait', model: 'claude-opus-5-5', path: '~/apps/booking', repo: 'example/booking', tail: tail.ask },
       { name: 'blog-issue-56', model: 'claude-opus-5-5', path: '~/apps/blog-worktrees/issue-56', tail: tail.ask, issue: { repo: 'example/blog', number: 56 } }, { name: 'blog-release-review', path: '~/apps/blog', repo: 'example/blog', tail: tail.none }, { name: 'tools-issue-78', model: 'claude-haiku-5-5', path: '~/apps/tools-worktrees/issue-78', repo: 'example/tools', issue: { repo: 'example/tools', number: 78 }, tail: tail.run }, { name: 'scratch', path: '~', tail: tail.none }, { name: 'blog-remote-k3m9', model: 'claude-sonnet-5-5', path: '~/apps/blog-worktrees/remote-k3m9', repo: 'example/blog', topic: '下書きの自動保存の間隔を見直してほしい', tail: tail.none }] }),
     onData: (f) => { onData = f; }, onExit: (f) => { onExit = f; }, onUpdate: (f) => { onUpdate = f; },

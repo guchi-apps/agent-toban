@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
-const { buildLaunch, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript, issueTitleScript, limiter, remoteReadCommand, FILE_MAX_BYTES, transcriptModel } = require('./spec');
+const { AGENTS } = require('./agents');
+const { buildLaunch, localEnv, githubRepo, localPrep, sshError, sshArgs, parseSessions, LIST_SCRIPT, pendingFromTranscript, transcriptScript, TRANSCRIPT_BYTES, UUID_RE, parseRepos, REPO_LIST_ARGS, REPO_LIST_SCRIPT, checkOrigin, pasteName, remoteSaveCommand, quotePath, PASTE_PREFIX, PASTE_MAX_BYTES, PASTE_KEEP_DAYS, endSessionScript, issueTitleScript, limiter, remoteReadCommand, FILE_MAX_BYTES, transcriptModel } = require('./spec');
 const { fileTarget } = require('./links');
 const { createUpdater } = require('./updater');
 
@@ -122,9 +123,11 @@ ipcMain.handle('pty:start', async (_e, id, pane, { cols, rows, resume }) => {
     if (!fs.existsSync(pane.dir) || !fs.statSync(pane.dir).isDirectory()) throw new Error(`フォルダが見つかりません: ${pane.dir}`);
     cwd = pane.dir;
   }
+  let env = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' };
+  if (local) env = localEnv(pane, env, { cwd: fs.realpathSync(cwd), home: fs.realpathSync(os.homedir()) });
   const proc = pty.spawn(local ? file : sshPath(), args, {
     name: 'xterm-256color', cols, rows, cwd,
-    env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+    env,
   });
   ptys.set(id, { proc, local });
   proc.onData((d) => send('pty:data', id, d));
@@ -220,8 +223,8 @@ function readTail(file) {
     return buf.toString('utf8');
   } finally { fs.closeSync(fd); }
 }
-function localTranscript(sessionId) {
-  const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+function localTranscript(sessionId, configDir) {
+  const root = path.join(configDir ? path.join(os.homedir(), configDir) : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
   let best = null;
   for (const d of fs.existsSync(root) ? fs.readdirSync(root) : []) {
     const f = path.join(root, d, `${sessionId}.jsonl`);
@@ -239,14 +242,15 @@ ipcMain.handle('transcript:pending', async (_e, pane) => {
   let text;
   // IssueDeck が起こしたセッションはIDが分からないので、作業フォルダの最新の会話ログを読む
   if (pane.issue && pane.place === 'ssh' && pane.dir) text = await remoteTranscript(pane.host, { dir: pane.dir });
-  else if (pane.agent === 'claude' && !pane.attach && UUID_RE.test(pane.sessionId || '')) {
-    text = pane.place === 'ssh' ? await remoteTranscript(pane.host, { sessionId: pane.sessionId }) : localTranscript(pane.sessionId);
+  else if (AGENTS[pane.agent]?.log && !pane.attach && UUID_RE.test(pane.sessionId || '')) {
+    const { configDir } = AGENTS[pane.agent];
+    text = pane.place === 'ssh' ? await remoteTranscript(pane.host, { sessionId: pane.sessionId, configDir }) : localTranscript(pane.sessionId, configDir);
   } else return null;
   return pendingFromTranscript(text);
 });
 
 // このPCの Claude Code が使っているモデル（接続先は remote:list で一覧と一緒に読む）
-ipcMain.handle('transcript:model', (_e, pane) => (pane.agent === 'claude' && pane.place !== 'ssh' && UUID_RE.test(pane.sessionId || '') ? transcriptModel(localTranscript(pane.sessionId)) : ''));
+ipcMain.handle('transcript:model', (_e, pane) => (AGENTS[pane.agent]?.log && pane.place !== 'ssh' && UUID_RE.test(pane.sessionId || '') ? transcriptModel(localTranscript(pane.sessionId, AGENTS[pane.agent].configDir)) : ''));
 
 /* ---------- IssueDeck の埋め込み ----------
  * 左の画面に IssueDeck を開く。ログインは専用の保存領域（persist:issuedeck）に残る。

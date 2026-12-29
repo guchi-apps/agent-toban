@@ -217,6 +217,17 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('見つからないコマンドの案内', async () => /見つかりません/.test(await page.locator('.pane').nth(3).locator('.over').innerText()));
     await page.locator('.pane').nth(3).locator('button', { hasText: '閉じる' }).click();
 
+    // 接続先で起動に失敗したら、理由が残り、Enter で閉じる（tmux ごと消えると理由が分からない）
+    await add(page, { place: target, dir: '~', agent: 'custom', command: 'no-such-cmd' });
+    await until('接続先でも見つからない理由が残る', async () => /コマンドが見つかりません[\s\S]*Enter キーを押すと閉じます/.test(await text(page, 3)));
+    await page.locator('.pane').nth(3).locator('.xterm').click(); await page.keyboard.press('Enter');
+    await until('Enter で接続先のセッションが終わる', async () => (await status(page, 3)) === 'stopped');
+    await page.locator('.pane').nth(3).locator('button', { hasText: '閉じる' }).click();
+    // DeepSeek はホームでは動かさない（個人の設定が送られるため）
+    await add(page, { agent: 'deepseek', dir: '' });
+    assert.match(await page.locator('#new-error').innerText(), /ホームフォルダでは動かせません/); console.log('ok DeepSeek はホームで動かさない');
+    await page.locator('input[value=claude] + span').click(); await page.keyboard.press('Escape');
+
     await page.click('#new'); await page.screenshot({ path: path.join(shots, '3-dialog.png') }); await page.keyboard.press('Escape');
     await sleep(400); await app.close();
     ({ app, page } = await open());

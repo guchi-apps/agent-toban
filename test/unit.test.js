@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert');
-const { execFileSync } = require('node:child_process');
-const { parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, endSessionScript, issueTitleScript, limiter, remoteReadCommand, transcriptModel } = require('../src/spec');
+const { execFileSync, spawnSync } = require('node:child_process');
+const { localEnv, parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, endSessionScript, issueTitleScript, limiter, remoteReadCommand, transcriptModel } = require('../src/spec');
 const { fileTarget, findPaths, imageType } = require('../src/links');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
 const { classify, choices, confirmText, agentTitle, modelLabel } = require('../src/classify');
@@ -26,7 +26,10 @@ test('モデルとエフォートの指定を、種類ごとのオプション�
   assert.equal(cmd(claude, { resume: true }), `claude --resume ${id} --model opus --effort high`);
   assert.equal(cmd({ agent: 'codex', model: 'gpt-x', effort: 'low' }), 'codex --model gpt-x -c model_reasoning_effort=low');
   assert.equal(cmd({ agent: 'codex', effort: 'low' }, { resume: true }), 'codex resume -c model_reasoning_effort=low');
-  assert.equal(cmd({ agent: 'gemini', model: 'pro', effort: 'low' }), 'gemini --model pro');
+  assert.equal(cmd({ agent: 'gemini', model: 'gemini-4-neon-high', effort: 'low' }), 'agy --model gemini-4-neon-high');
+  assert.equal(cmd({ agent: 'gemini', model: 'pro' }, { resume: true }), 'agy --continue'); // 前の版で選んだ名前は使わない
+  assert.equal(cmd({ agent: 'deepseek', sessionId: id, model: 'deepseek-v4-pro' }), `claude --session-id ${id}`); // モデルは環境変数で渡す
+  assert.throws(() => cmd({ agent: 'toString' }), /不明なエージェント/);
   assert.equal(cmd({ agent: 'claude', model: 'opus[1m]' }), 'claude --model "opus[1m]"');
   for (const model of ['a b', 'a;ls', '$(ls)', 'a&b', '"x', '-x', 'a\nb', '%PATH%']) assert.throws(() => cmd({ agent: 'claude', model }), /モデル名/);
   assert.throws(() => cmd({ agent: 'claude', effort: 'low;ls' }), /エフォート/);
@@ -48,7 +51,55 @@ test('SSH先のコマンドは引用符が入れ子でも sh として正しい'
   const cmd = buildLaunch(p, { platform: 'win32' }).args.at(-1);
   const out = withFakeTmux(`printf '%s\\n' "$@"`, (PATH) => execFileSync('sh', ['-c', cmd], { env: { HOME: '/H', PATH } }).toString().split('\n'));
   assert.deepEqual(out.slice(0, 8), ['-u', '-Thyperlinks', 'new-session', '-A', '-s', 'x y', '-c', `/H/it's here`]);
-  assert.equal(out[8], `exec $SHELL -lic 'echo '\\''a b'\\'' "$X"'`);
+  // tmux が受け取るのは1つのコマンド。それを動かすと、入力したとおりに実行される
+  assert.equal(out[8].startsWith('exec sh -c '), true);
+  assert.equal(execFileSync('sh', ['-c', out[8]], { env: { ...process.env, SHELL: '/bin/bash', X: 'x  y' }, stdio: ['ignore', 'pipe', 'ignore'] }).toString(), 'a b x  y\n');
+});
+
+// 接続先で tmux が動かすコマンドを、偽のコマンドと空のホームで実際に動かす
+function runRemote(p, { files = {}, env = {}, cwd = 'work' } = {}) {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'toban-home-')));
+  try {
+    fs.mkdirSync(path.join(home, 'bin')); fs.mkdirSync(path.join(home, 'work'));
+    for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(home, 'bin', name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(home, '.hushlogin'), ''); // Ubuntu の案内文を出さない
+    // 環境変数は、接続先のログインシェルの設定で読まれる
+    fs.writeFileSync(path.join(home, '.bash_profile'), `export PATH="${home}/bin:/usr/bin:/bin"\n${Object.entries(env).map(([k, v]) => `export ${k}='${v}'`).join('\n')}\n`);
+    const cmd = buildLaunch({ place: 'ssh', host: 'u@h', tmux: 't', dir: '~/work', sessionId: id, ...p }).args.at(-1);
+    const shell = withFakeTmux(`for a in "$@"; do :; done; printf %s "$a"`, (PATH) => execFileSync('sh', ['-c', cmd], { env: { HOME: home, PATH } }).toString());
+    const r = spawnSync('sh', ['-c', shell], { cwd: path.join(home, cwd), env: { HOME: home, SHELL: '/bin/bash', PATH: '/usr/bin:/bin' }, input: '\n' });
+    return { code: r.status, out: r.stdout.toString().replaceAll(home, '~') };
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+}
+test('接続先で起動に失敗したら、理由を残して Enter を待つ', { skip: process.platform === 'win32' }, () => {
+  const missing = runRemote({ agent: 'gemini' });
+  assert.equal(missing.code, 127);
+  assert.match(missing.out, /コマンドが見つかりません。Gemini は Antigravity CLI（agy）で動かします。.*\nEnter キーを押すと閉じます。/);
+  const failed = runRemote({ agent: 'gemini' }, { files: { agy: 'echo boom; exit 3' } });
+  assert.equal(failed.code, 3);
+  assert.match(failed.out, /boom\n\n起動してすぐに終了しました（コード 3）。/);
+  assert.deepEqual(runRemote({ agent: 'gemini', model: 'gemini-4-neon-low' }, { files: { agy: 'echo "$*"' } }), { code: 0, out: '--model gemini-4-neon-low\n' });
+});
+test('接続先の DeepSeek は、個人の認証情報を渡さず専用の設定で動かす', { skip: process.platform === 'win32' }, () => {
+  const p = { agent: 'deepseek', model: 'deepseek-v4-pro' }, files = { claude: 'echo "$*"; env' };
+  const env = { DEEPSEEK_API_KEY: 'ds-key', ANTHROPIC_API_KEY: 'personal', CLAUDE_CODE_OAUTH_TOKEN: 'personal', ANTHROPIC_BASE_URL: 'https://personal.example' };
+  const { code, out } = runRemote(p, { files, env });
+  assert.equal(code, 0);
+  for (const l of [`--session-id ${id}`, 'ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic', 'ANTHROPIC_AUTH_TOKEN=ds-key', 'ANTHROPIC_MODEL=deepseek-v4-pro[1m]', 'CLAUDE_CONFIG_DIR=~/.claude-deepseek']) assert.ok(out.split('\n').includes(l), l);
+  assert.doesNotMatch(out, /personal/);
+  assert.match(runRemote(p, { files }).out, /^環境変数 DEEPSEEK_API_KEY がありません/);
+  assert.match(runRemote(p, { files, env, cwd: '.' }).out, /^DeepSeek はホームフォルダでは動かせません/);
+  assert.match(runRemote(p, { env }).out, /コマンドが見つかりません。DeepSeek は Claude Code を使って/);
+});
+test('このPCの DeepSeek も同じ条件で動かす', () => {
+  const env = { DEEPSEEK_API_KEY: 'ds-key', Anthropic_Api_Key: 'personal', Path: 'x' }, at = { cwd: '/h/work', home: '/h' };
+  const got = localEnv({ agent: 'deepseek' }, env, at, path.posix);
+  assert.equal(got.Path, 'x'); assert.equal(got.ANTHROPIC_AUTH_TOKEN, 'ds-key'); assert.equal(got.ANTHROPIC_MODEL, 'deepseek-flash[1m]'); assert.equal(got.CLAUDE_CONFIG_DIR, '/h/.claude-deepseek');
+  assert.ok(!Object.values(got).includes('personal'));
+  assert.throws(() => localEnv({ agent: 'deepseek' }, env, { cwd: 'C:\\Users\\ME', home: 'c:\\users\\me' }, path.win32), /ホームフォルダ/);
+  assert.throws(() => localEnv({ agent: 'deepseek' }, {}, at, path.posix), /DEEPSEEK_API_KEY/);
+  assert.equal(localEnv({ agent: 'claude' }, env, at), env);
+  assert.match(transcriptScript({ sessionId: id, configDir: '.claude-deepseek' }), /"\$HOME\/\.claude-deepseek"\/projects/);
 });
 test('接続先のログインシェルが fish でも読めるように、tmux の判定は sh に任せる', () => {
   const p = { place: 'ssh', host: 'u@h', tmux: 't', agent: 'shell', dir: '~' };

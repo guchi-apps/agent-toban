@@ -1,21 +1,7 @@
 'use strict';
-/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, classify, choices, confirmText, agentTitle, modelLabel, fileTarget, findPaths, imageType, bridge */
+/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, AGENTS, classify, choices, confirmText, agentTitle, modelLabel, fileTarget, findPaths, imageType, bridge */
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
-const AGENTS = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini', shell: 'ターミナル', custom: 'その他' };
-// 追加するときに選べるモデル [指定する値, 表示名] とエフォート。
-// Claude は表示と実際がずれないように世代まで指定する。新しい世代が出たらここに足す
-const CLAUDE_MODELS = [['claude-fable-5-2', 'Fable 5.2'], ['claude-opus-5-6', 'Opus 5.6'], ['claude-sonnet-5-6', 'Sonnet 5.6'], ['claude-haiku-5-5', 'Haiku 5.5']];
-const CLAUDE_OLDER = [['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5']];
-// 前の版で覚えた短い名前は、今の世代に読み替える
-const CLAUDE_ALIAS = { fable: 'claude-fable-5-2', opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6', haiku: 'claude-haiku-5-5' };
-const same = (names) => names.map((n) => [n, n]);
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const AGENT_OPTS = {
-  claude: { models: CLAUDE_MODELS, older: CLAUDE_OLDER, alias: CLAUDE_ALIAS, efforts: EFFORTS },
-  codex: { models: same(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna']), efforts: EFFORTS },
-  gemini: { models: same(['auto', 'pro', 'flash', 'flash-lite']), efforts: [] },
-};
 const STATUS = { starting: '起動中', busy: '作業中', waiting: '確認待ち', done: '完了', idle: '待機中', stopped: '停止' };
 const THEME = {
   background: '#0c0f14', foreground: '#d7dde6', cursor: '#d7dde6', cursorAccent: '#0c0f14', selectionBackground: '#2b3550',
@@ -136,11 +122,11 @@ function stopped(v, msg, sameAgain) {
   v.over?.remove();
   const p = v.pane, ssh = p.place === 'ssh';
   const kids = [el('p', { textContent: msg })];
-  const canResume = !ssh && ['claude', 'codex', 'gemini'].includes(p.agent) && p.started;
+  const canResume = !ssh && AGENTS[p.agent].resume && p.started;
   if (canResume && !sameAgain) kids.push(el('button', { textContent: '続きから開く', onclick: () => start(p, true) }));
   kids.push(el('button', {
     textContent: ssh ? '再接続' : canResume ? '新しい会話で開く' : 'もう一度開く',
-    onclick: () => { if (!ssh) delete p.topic; if (p.agent === 'claude' && p.started && !ssh) p.sessionId = crypto.randomUUID(); v.term.reset(); start(p, false); },
+    onclick: () => { if (!ssh) delete p.topic; if (AGENTS[p.agent].log && p.started && !ssh) p.sessionId = crypto.randomUUID(); v.term.reset(); start(p, false); },
   }));
   v.over = el('div', { className: 'over' }, ...kids);
   v.root.append(v.over);
@@ -153,7 +139,7 @@ bridge.onExit((id, code) => {
   const ssh = v.pane.place === 'ssh';
   let msg = code === 0 ? '終了しました。' : `終了しました（コード ${code}）。`;
   if (ssh && code === 255) msg = 'SSH接続が切れました。接続先のエージェントは動き続けています。';
-  else if (code === 9009 || code === 127 || (code === 1 && /認識されていません|not recognized/.test(tailText(v)))) msg = `${AGENTS[v.pane.agent]} のコマンドが見つかりません。インストールして、アプリを開き直してください。`;
+  else if (code === 9009 || code === 127 || (code === 1 && /認識されていません|not recognized/.test(tailText(v)))) msg = `${AGENTS[v.pane.agent].name} のコマンドが見つかりません。${AGENTS[v.pane.agent].help || 'インストールしてください。'}\n入れたあとは、アプリを開き直してください。`;
   stopped(v, msg);
   // 接続先は、切れただけか終わったのかを一覧で確かめる（refreshHost が閉じる）。取得中の一覧は終了前のものかもしれない
   if (ssh) {
@@ -304,7 +290,7 @@ function pollIssue(v, now) {
 // このPCは会話ログから、接続先はセッションの一覧（refreshHost）から分かる
 function pollModel(v, now) {
   const p = v.pane;
-  if (p.place === 'ssh' || p.agent !== 'claude' || now - v.polledModelAt < 10000) return;
+  if (p.place === 'ssh' || !AGENTS[p.agent].log || now - v.polledModelAt < 10000) return;
   v.polledModelAt = now;
   bridge.model(p).then((m) => setModel(v, m), () => {});
 }
@@ -315,7 +301,8 @@ function setModel(v, m) {
 }
 const sessionOf = (p) => (p.place === 'ssh' ? remote.get(p.host)?.sessions?.find((s) => s.name === p.tmux) : null);
 // 実際に使っているモデルが分からなければ、追加するときに指定した名前を出す
-const modelOf = (v) => modelLabel(v.used || sessionOf(v.pane)?.model || v.pane.model);
+const askedModel = (p) => (AGENTS[p.agent].retired?.includes(p.model) ? '' : p.model); // 今は通じない名前は起動に使われない
+const modelOf = (v) => modelLabel(v.used || sessionOf(v.pane)?.model || askedModel(v.pane));
 // 接続先の名札の色。このPCは灰色のまま、接続先は登録順に色を分ける
 const toneOf = (host) => { const i = state.hosts.findIndex((h) => h.target === host); return i < 0 ? '' : ` tone${i % 4}`; };
 function dropCard(v) {
@@ -338,7 +325,7 @@ function updateCard(v) {
     if (screen) { v.info = undefined; v.polledAt = 0; v.cardKey = ''; }
   }
   // 画面が同じでも会話ログの呼び出しは変わりうるので、確認待ちの間は読み直し続ける
-  if (v.pane.issue || (v.pane.agent === 'claude' && !v.pane.attach)) pollIssue(v, Date.now());
+  if (v.pane.issue || (AGENTS[v.pane.agent].log && !v.pane.attach)) pollIssue(v, Date.now());
   const key = JSON.stringify(c);
   if (key === v.cardKey) return;
   v.cardKey = key;
@@ -435,10 +422,10 @@ function issueTitle(host, issue) {
 const typedName = (p) => {
   if (p.prep !== 'mkdir') return false;
   const folder = p.dir.split(/[\\/]/).pop();
-  return !/^\d{8}-\d{6}$/.test(folder) && p.title === `${folder} · ${AGENTS[p.agent]}`;
+  return !/^\d{8}-\d{6}$/.test(folder) && p.title === `${folder} · ${AGENTS[p.agent].name}`;
 };
 // 自動で付けた名前か。利用者が付けた名前は、タイトルで置き換えない
-const autoNamed = (p) => !p.renamed && !typedName(p) && (p.title === p.tmux || p.title === AGENTS[p.agent] || p.title.endsWith(` · ${AGENTS[p.agent]}`) || (!!p.issue && p.title === `#${p.issue.number} ${baseName(p.issue.repo)}`));
+const autoNamed = (p) => !p.renamed && !typedName(p) && (p.title === p.tmux || p.title === AGENTS[p.agent].name || p.title.endsWith(` · ${AGENTS[p.agent].name}`) || (!!p.issue && p.title === `#${p.issue.number} ${baseName(p.issue.repo)}`));
 function paneLabel(p, repo) {
   const name = shortName(p.title, repo);
   if (!autoNamed(p)) return { name };
@@ -555,6 +542,7 @@ function confirmBox(title, body, yes) {
   d.returnValue = ''; d.showModal();
   return new Promise((r) => { d.onclose = () => r(d.returnValue === 'yes'); });
 }
+$('#f-agent .seg-row').replaceChildren(...Object.entries(AGENTS).map(([value, a], i) => el('label', {}, el('input', { type: 'radio', name: 'agent', value, checked: !i }), el('span', { textContent: a.name }))));
 const agentVal = () => $('input[name=agent]:checked').value;
 const modeVal = () => $('input[name=mode]:checked').value;
 const REPO_RE = /^(?:https:\/\/github\.com\/)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
@@ -700,9 +688,10 @@ function syncNew() {
 // モデルとエフォートは種類ごとに覚える。ダイアログの中で種類を切り替えても、入れた値は残す
 let newOpts = {};
 function drawOpts() {
-  const agent = agentVal(), o = AGENT_OPTS[agent], cur = newOpts[agent] || {};
-  $('#row-opts').hidden = !o;
-  if (!o) return;
+  const agent = agentVal(), o = AGENTS[agent], cur = newOpts[agent] || {};
+  $('#row-opts').hidden = !o.models;
+  $('#f-note').textContent = o.note || ''; $('#f-note').hidden = !o.note;
+  if (!o.models) return;
   $('#row-effort').hidden = !o.efforts.length;
   const option = ([value, textContent]) => el('option', { value, textContent });
   $('#f-model').replaceChildren(option(['', '指定しない']), ...o.models.map(option),
@@ -736,10 +725,11 @@ $('#dlg-new form').onsubmit = (e) => {
   e.preventDefault();
   const agent = agentVal(), place = $('#f-place').value, mode = modeVal(), command = $('#f-command').value.trim();
   if (agent === 'custom' && !command) { $('#new-error').textContent = '実行するコマンドを入力してください。'; return; }
-  const { model, effort } = (AGENT_OPTS[agent] && newOpts[agent]) || {};
+  const { model, effort } = (AGENTS[agent].models && newOpts[agent]) || {};
   const id = crypto.randomUUID(), p = plan(id);
+  if (!p.error && AGENTS[agent].api && /^(~[\\/]*)?$/.test(p.dir)) p.error = `${AGENTS[agent].name} はホームフォルダでは動かせません。別のフォルダを選んでください。`;
   if (p.error) { $('#new-error').textContent = p.error; return; }
-  const pane = { id, title: p.label ? `${p.label} · ${AGENTS[agent]}` : AGENTS[agent], agent, command, dir: p.dir, place: place === 'local' ? 'local' : 'ssh', sessionId: crypto.randomUUID() };
+  const pane = { id, title: p.label ? `${p.label} · ${AGENTS[agent].name}` : AGENTS[agent].name, agent, command, dir: p.dir, place: place === 'local' ? 'local' : 'ssh', sessionId: crypto.randomUUID() };
   if (model) pane.model = model;
   if (effort) pane.effort = effort;
   if (p.prep) pane.prep = p.prep;
