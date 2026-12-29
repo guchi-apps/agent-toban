@@ -59,7 +59,12 @@ const add = async (page, agent, _title, command) => {
   await until('改名前の版が入る', () => fs.existsSync(oldExe));
   const conf = path.join(process.env.APPDATA, 'Agent Toban', 'settings.json');
   const before = await open(oldExe);
+  // 設定は画面で何かを操作したときに保存される（起動しただけでは作られない）。ペインを開いて閉じ、空の状態で保存させる
+  await add(before.page, 'custom', '失敗', 'no-such-cmd');
   await until('改名前の版が設定を保存する', () => fs.existsSync(conf));
+  await before.page.locator('.pane').nth(0).locator('button', { hasText: '閉じる' }).click();
+  await until('改名前の版でペインを閉じる', async () => (await before.page.locator('.pane').count()) === 0);
+  await sleep(1000); // 閉じた状態の保存（200ms 遅らせている）を待つ
   await before.app.close();
 
   assert.equal(spawnSync(setup('dist'), ['/S']).status, 0);
