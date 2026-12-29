@@ -260,7 +260,7 @@ let deck = null;
 const httpUrl = (u) => { try { const x = new URL(String(u)); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
 function deckView() {
   if (deck && !deck.webContents.isDestroyed()) return deck;
-  deck = new WebContentsView({ webPreferences: { partition: 'persist:issuedeck', sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  deck = new WebContentsView({ webPreferences: { partition: 'persist:issuedeck', enableBlinkFeatures: 'MiddleClickAutoscroll', sandbox: true, contextIsolation: true, nodeIntegration: false } });
   const wc = deck.webContents;
   // Electron は指定が無いと権限要求を確認なしで許可する。通知・カメラ・位置情報などは断り、コピーボタンの書き込みだけ通す
   const allowed = (permission) => permission === 'clipboard-sanitized-write';

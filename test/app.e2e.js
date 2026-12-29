@@ -19,6 +19,7 @@ while true; do printf '❯ '; IFS= read -r l || exit; case "$l" in
  *plan*) mkdir -p "$HOME/.claude/projects/fake"; printf '%s\n' "$PLAN" >> "$HOME/.claude/projects/fake/$SID.jsonl"
    echo "Would you like to proceed?"; echo "❯ 1. Yes, and auto-accept edits"; echo "  2. Yes, and manually approve edits"; echo "  3. No, keep planning"
    IFS= read -rsn1 a; clear; echo "ANS:$a";;
+ *many*) seq -f 'row-%g' 1 300;;
  *mouse*) printf '\\033[?1000h\\033[?1006h'; echo "MOUSE-ON";;
  *osc*) printf '\\033]52;c;%s\\007\\n' "$(printf from-term | base64)";;
  *exit*) exit 0;; *) echo "GOT:$l";; esac; done
@@ -150,6 +151,23 @@ const copyImage = (page) => page.evaluate(async () => {
     await page.keyboard.type(`osc`); await page.keyboard.press('Enter');
     await until('端末からのコピーがクリップボードに入る', async () => (await clip(({ clipboard }) => clipboard.readText())) === 'from-term');
 
+    // 中ボタン: 押した場所より上へ動かすと履歴へ流れ、もう一度押すと止まる
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('many'); await page.keyboard.press('Enter');
+    await until('長い出力', async () => /row-300/.test(await text(page, 0)));
+    const tb = await page.locator('.pane').nth(0).locator('.term').boundingBox(), cx = tb.x + tb.width / 2, cy = tb.y + tb.height / 2;
+    await page.mouse.click(cx, cy, { button: 'middle' });
+    assert.ok(await page.locator('#autoscroll').isVisible());
+    await page.mouse.move(cx, cy - 150);
+    await until('中ボタンで端末が上へ流れる', async () => !/row-300/.test(await text(page, 0)));
+    await page.mouse.click(cx, cy, { button: 'middle' });
+    assert.ok(await page.locator('#autoscroll').isHidden()); console.log('ok もう一度押すと終わる');
+    await page.mouse.move(cx, cy);
+    await page.mouse.down({ button: 'middle' }); await page.mouse.move(cx, cy + 250, { steps: 5 });
+    await until('押したまま下へ動かすと下へ流れる', async () => /row-300/.test(await text(page, 0)));
+    await page.mouse.up({ button: 'middle' });
+    assert.ok(await page.locator('#autoscroll').isHidden()); console.log('ok 離すと終わる');
+
     await page.keyboard.press('Enter');
     await page.keyboard.type('mouse'); await page.keyboard.press('Enter');
     await until('マウスを使う画面にする', async () => /MOUSE-ON/.test(await text(page, 0)));
@@ -157,6 +175,12 @@ const copyImage = (page) => page.evaluate(async () => {
     await page.locator('.pane').nth(0).locator('.term').click({ button: 'right' });
     await until('マウスを使う画面でも右クリックで貼り付く', async () => /mouse-paste/.test(await text(page, 0)));
     assert.doesNotMatch(await text(page, 0), /\[<2;/); console.log('ok 右クリックは端末の中へ送らない');
+    // マウスを使うプログラムには、中ボタンではなくホイールとして届く（64=上）
+    const mb = await page.locator('.pane').nth(0).locator('.term').boundingBox(), mx = mb.x + mb.width / 2, my = mb.y + mb.height / 2;
+    await page.mouse.click(mx, my, { button: 'middle' }); await page.mouse.move(mx, my - 80);
+    await until('マウスを使う画面ではホイールとして届く', async () => /\[<64;/.test(await text(page, 0)));
+    await page.keyboard.press('Escape');
+    assert.doesNotMatch(await text(page, 0), /\[<1;/); console.log('ok 中ボタンは端末の中へ送らない');
     await page.keyboard.press('Enter');
 
     await page.click('#settings'); await page.click('#add-host'); await page.fill('#h-name', 'サブPC'); await page.fill('#h-target', target); await page.click('#dlg-host button[type=submit]');

@@ -263,5 +263,14 @@ menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; margin: 1
 #file-msg.bad { color: var(--stop); }
 #file-saved { margin: 0; padding: 8px 16px; border-top: 1px solid var(--line); font-size: 12px; overflow-wrap: anywhere; user-select: text; }
 
+/* ===== 中ボタンの自動スクロール ===== */
+#autoscroll { position: fixed; inset: auto; margin: 0; padding: 0; border: 0; background: none; overflow: visible; translate: -50% -50%; pointer-events: none; }
+#autoscroll svg { display: block; }
+#autoscroll circle:not(.dot) { fill: var(--raise); fill-opacity: .94; stroke: var(--closed); stroke-width: 1.2; }
+#autoscroll .dot { fill: var(--ink); }
+#autoscroll path { fill: var(--faint); }
+#autoscroll[data-dir=up] .up, #autoscroll[data-dir=down] .down { fill: var(--ink); }
+.autoscrolling, .autoscrolling * { cursor: ns-resize !important; }
+
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
