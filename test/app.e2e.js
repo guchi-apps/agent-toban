@@ -20,6 +20,7 @@ while true; do printf '❯ '; IFS= read -r l || exit; case "$l" in
    echo "Would you like to proceed?"; echo "❯ 1. Yes, and auto-accept edits"; echo "  2. Yes, and manually approve edits"; echo "  3. No, keep planning"
    IFS= read -rsn1 a; clear; echo "ANS:$a";;
  *many*) seq -f 'row-%g' 1 300;;
+ *big*) awk 'BEGIN { for (i = 1; i <= 1900; i++) { for (j = 0; j < 90; j++) printf "\\033[38;5;%dm%d", 100 + (i + j) % 100, j % 10; print "" } }'; echo BIG-END;;
  *alton*) printf '\\033[?1049h'; echo "ALT-ON";;
  *altoff*) printf '\\033[?1049l';;
  *mouse*) printf '\\033[?1000h\\033[?1006h'; echo "MOUSE-ON";;
@@ -170,6 +171,32 @@ const copyImage = (page) => page.evaluate(async () => {
     await until('押したまま下へ動かすと下へ流れる', async () => /row-300/.test(await text(page, 0)));
     await page.mouse.up({ button: 'middle' });
     assert.ok(await page.locator('#autoscroll').isHidden()); console.log('ok 離すと終わる');
+
+    // 履歴を読むモード: キーだけで流し、その間のキーと貼り付けはエージェントへ送らない
+    const at = () => page.locator('.pane.focus .reader .at').innerText();
+    const first = async (i) => Number((await page.locator('.pane').nth(i).locator('.term:not(:has(.term)) .xterm-rows').innerText()).match(/row-(\d+)/)?.[1]);
+    await page.keyboard.press('Control+Shift+H');
+    await until('履歴を読み始める', async () => (await at()) === '末尾');
+    const bottom = await first(0);
+    await page.keyboard.press('k'); await until('k で1行上へ', async () => (await first(0)) === bottom - 1);
+    await page.keyboard.press('j'); await until('j で1行下へ', async () => (await first(0)) === bottom);
+    await page.keyboard.press('Control+U'); await until('Ctrl+U で半画面上へ', async () => (await first(0)) < bottom - 5);
+    await page.keyboard.press('Control+D'); await until('Ctrl+D で戻る', async () => (await at()) === '末尾');
+    await page.keyboard.press('g'); await page.keyboard.press('g');
+    await until('gg で先頭へ', async () => (await at()) === '先頭' && /row-1\n/.test(await text(page, 0)));
+    await page.screenshot({ path: path.join(shots, '2b-reader.png') });
+    await page.locator('.pane').nth(0).locator('.term').click(); // 端末を押しても入力には戻らない
+    await clip(({ clipboard }) => clipboard.writeText('leak-paste'));
+    await page.keyboard.type('leak-key'); await page.keyboard.press('Enter'); await page.keyboard.press('Control+V');
+    await page.locator('.pane').nth(0).locator('.term').click({ button: 'right' });
+    await page.keyboard.press('Shift+G'); await until('G で末尾へ', async () => (await at()) === '末尾');
+    await page.keyboard.press('Shift+?'); await until('? でキー操作の一覧', () => page.locator('#dlg-keys').isVisible());
+    await page.keyboard.press('Escape'); await until('一覧だけ閉じる', async () => await page.locator('#dlg-keys').isHidden() && (await at()) === '末尾');
+    await page.keyboard.down('q'); await page.keyboard.down('q'); await page.keyboard.up('q'); // 押しっぱなし
+    await until('q で戻る', async () => (await page.locator('.reader').count()) === 0);
+    await page.keyboard.type('back'); await page.keyboard.press('Enter');
+    await until('戻ると入力できる', async () => /GOT:back/.test(await text(page, 0)));
+    assert.doesNotMatch(await text(page, 0), /leak|GOT:q/); console.log('ok 読んでいる間のキーは送られない');
 
     // 履歴もマウスの受け付けも無い画面では始まらず、矢印キーを送らない
     await page.keyboard.press('Enter');
@@ -330,6 +357,47 @@ const copyImage = (page) => page.evaluate(async () => {
     await add(page, { place: target, mode: 'repo', repo: `someone/${remoteName}`, agent: 'custom', command: 'pwd; git status -sb; sleep 600' });
     await until('接続先で worktree', async () => new RegExp(`${rhome}/apps/${remoteName}-worktrees/toban-[0-9a-f]{8}## HEAD \\(no branch\\)`).test((await text(page, 5)).replace(/\n/g, '')));
     await page.screenshot({ path: path.join(shots, '5-new-modes.png') });
+
+    // 接続先の履歴: tmux の設定にも状態にも触らずに読む。途中のキーは接続先へ送らない
+    tm('new-session', '-d', '-s', 'sample-history', '-c', proj, `${bin}/claude`);
+    await sleep(300); tm('send-keys', '-t', '=sample-history:', 'many', 'Enter');
+    await refreshHosts(page);
+    await page.locator('#session-list button[data-tmux="sample-history"]').click();
+    await until('接続先の長い出力', async () => /row-300/.test(await text(page, 6)));
+    await page.keyboard.press('Control+Shift+H');
+    await page.keyboard.type('leak');
+    await until('接続先の履歴を読み始める', async () => (await at()) === '末尾');
+    const past = page.locator('.pane.focus .past .xterm-rows');
+    await page.keyboard.press('g'); await page.keyboard.press('g');
+    await until('接続先でも gg で先頭へ', async () => /ARGS:/.test(await past.innerText()) && (await at()) === '先頭');
+    await page.screenshot({ path: path.join(shots, '5b-reader-ssh.png') });
+    await page.keyboard.press('Control+F'); await until('接続先でも1画面下へ', async () => (await first(6)) > 10);
+    assert.equal(tm('display-message', '-p', '-t', '=sample-history:', '#{pane_in_mode}').trim(), '0');
+    await page.keyboard.press('Escape');
+    await until('接続先でも戻る', async () => (await page.locator('.reader, .past').count()) === 0);
+    await page.keyboard.type('back'); await page.keyboard.press('Enter');
+    await until('接続先でも戻ると入力できる', async () => /GOT:back/.test(await text(page, 6)));
+    // 色付きの長い履歴（1MiB超）も読める。別の画面へ行って戻っても、キーは送られない
+    await page.keyboard.type('big'); await page.keyboard.press('Enter');
+    await until('色付きの長い出力', async () => /BIG-END/.test(await text(page, 6)));
+    assert.ok(execFileSync('tmux', ['capture-pane', '-p', '-e', '-S', '-8000', '-t', '=sample-history:'], { maxBuffer: 32 << 20 }).length > 1 << 20);
+    await page.keyboard.press('Control+Shift+H');
+    await until('1MiBを超える履歴を読める', async () => (await at()) === '末尾');
+    await (await row(page, 0)).click(); await until('別の画面へ', async () => (await page.locator('.pane.focus .reader').count()) === 0);
+    const order = await page.locator('#session-list button[data-pane]').evaluateAll((l) => [...new Set(l.map((b) => b.dataset.pane))]);
+    const me = await page.locator('.pane').nth(6).getAttribute('data-id');
+    for (let i = 0; i < order.length && (await page.locator('.pane.focus').getAttribute('data-id')) !== me; i++) await page.keyboard.press('Control+Tab');
+    assert.equal(await at(), '末尾'); console.log('ok 戻っても読んでいるまま');
+    await page.keyboard.type('zzz'); await page.keyboard.press('Enter');
+    // 「まとめて指示」は、読んでいる間も本文と Enter がそろって届く
+    await page.keyboard.press('Control+Shift+B');
+    for (const c of await page.locator('#cast-targets input').all()) await c.setChecked((await c.getAttribute('data-id')) === me, { force: true });
+    await page.fill('#cast-text', 'cast-while-reading'); await page.keyboard.press('Control+Enter');
+    await until('読んでいる間もまとめて指示は届く', async () => /GOT:cast-while-reading/.test(tm('capture-pane', '-p', '-t', '=sample-history:')));
+    assert.doesNotMatch(tm('capture-pane', '-p', '-t', '=sample-history:'), /zzz/); console.log('ok 往復のあともキーは送られない');
+    await page.keyboard.press('Control+Shift+B'); await page.keyboard.press('Control+Shift+H');
+    tm('kill-session', '-t', '=sample-history');
+    await until('履歴の確認用の画面が閉じる', async () => (await page.locator('.pane').count()) === 6);
 
     // IssueDeck のセッション: 端末に選択肢が無くても、会話ログで計画の答え待ちを知り、IssueDeck へ案内する
     const issueDir = path.join(tmp, 'issue-wt'); fs.mkdirSync(issueDir);
