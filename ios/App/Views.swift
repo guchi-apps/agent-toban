@@ -129,6 +129,8 @@ struct SessionView: View {
     @State private var sending = false
     @State private var confirmSend = false
 
+    private var ending: Bool { store.ending.contains(row.id) }
+
     var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
@@ -157,7 +159,7 @@ struct SessionView: View {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
                     Text(row.session.title).font(.headline).lineLimit(1)
-                    Text(store.ending.contains(row.id) ? "終了しています…" : screen?.statusText ?? row.session.statusText)
+                    Text(ending ? "終了しています…" : screen?.statusText ?? row.session.statusText)
                         .font(.caption)
                         .foregroundStyle(statusColor(screen?.status ?? row.session.status))
                 }
@@ -171,7 +173,7 @@ struct SessionView: View {
                     Image(systemName: "ellipsis")
                 }
                 .accessibilityLabel("その他の操作")
-                .disabled(store.ending.contains(row.id))
+                .disabled(ending)
             }
         }
         .confirmEnd($endTarget)
@@ -227,7 +229,7 @@ struct SessionView: View {
                     Text(choice.label).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.bordered)
-                .disabled(sending)
+                .disabled(sending || ending)
             }
         }
         .padding(12)
@@ -241,7 +243,7 @@ struct SessionView: View {
                 act { try await store.escape(row); return .sent }
             }
             .buttonStyle(.bordered)
-            .disabled(sending)
+            .disabled(sending || ending)
             .accessibilityLabel("中断（Esc）")
             TextField("指示を送る", text: $text, axis: .vertical)
                 .lineLimit(1...5)
@@ -252,7 +254,7 @@ struct SessionView: View {
                 Image(systemName: "paperplane.fill")
             }
             .buttonStyle(.borderedProminent)
-            .disabled(sending || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(sending || ending || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityLabel("送信")
         }
         .padding(8)
@@ -264,6 +266,8 @@ struct SessionView: View {
             error = nil
         } catch is CancellationError {
         } catch {
+            // 終了の実行中は、画面が読めなくなって当然なので出さない
+            if ending { return }
             self.error = error.localizedDescription
             // 古い画面の選択肢を押せないようにする
             screen?.options = []
