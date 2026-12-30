@@ -136,6 +136,7 @@ struct SessionView: View {
             if let error { banner(error, .red) }
             if let notice { banner(notice, .secondary) }
             if let screen, screen.status == "waiting" { card(screen) }
+            keys
             input
         }
         .background(screenBackground)
@@ -198,6 +199,38 @@ struct SessionView: View {
         .padding(12)
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(amber, lineWidth: 1))
         .padding(.horizontal, 8)
+    }
+
+    /// 矢印で選ぶ画面を進めるための操作ボタン。入力欄の文章は送らない
+    private var keys: some View {
+        HStack(spacing: 6) {
+            key("Left", "左") { Image(systemName: "arrow.left") }
+            key("Up", "上") { Image(systemName: "arrow.up") }
+            key("Down", "下") { Image(systemName: "arrow.down") }
+            key("Right", "右") { Image(systemName: "arrow.right") }
+            key("Space", "スペース") { Text("Space") }
+            key("Tab", "タブ") { Text("Tab") }
+            key("Enter", "決定（Enter）") { Text("Enter") }
+        }
+        .font(.footnote)
+        .padding(.horizontal, 8)
+        .padding(.top, 8)
+    }
+
+    private func key(_ name: String, _ label: String, @ViewBuilder content: () -> some View) -> some View {
+        Button {
+            guard let seen = screen else { return }
+            act { try await store.press(name, in: row, seen: seen) }
+        } label: {
+            content()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, minHeight: 22)
+        }
+        .buttonStyle(.bordered)
+        // 画面を読めていない間は、何に効くか分からないので押せない
+        .disabled(sending || screen == nil || error != nil)
+        .accessibilityLabel(label)
     }
 
     private var input: some View {

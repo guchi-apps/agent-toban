@@ -593,6 +593,12 @@ test('iPhone版の入力は、名前とキーを検査して、文章の制御�
   assert.throws(() => mobile.textScript('a', ' \n'), /文章がありません/);
   assert.doesNotMatch(mobile.textScript('a', "it's\x1b[201~x"), /\x1b/);
 });
+test('iPhone版の操作ボタンは、決まった名前のキーだけを送る', () => {
+  for (const key of ['Up', 'Down', 'Left', 'Right', 'Enter', 'Space', 'Tab']) {
+    assert.ok(mobile.keyScript('a', key).includes(`send-keys -t '=a:' ${key} || exit 1\n`), key);
+  }
+  for (const key of ['up', 'C-m', 'Enter; ls', 'constructor']) assert.throws(() => mobile.keyScript('a', key), /送れないキー/, key);
+});
 test('iPhone版は、IssueDeck で答えたあとに一覧の古い印で確認待ちにし続けない', () => {
   const session = phoneSession({ waits: true, issue: { repo: 'example/blog', number: 5 } });
   const done = `${askUser(false)}\n${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1' }] } })}`;

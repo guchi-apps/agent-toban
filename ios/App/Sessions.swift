@@ -153,6 +153,20 @@ final class Store: ObservableObject {
         return .sent
     }
 
+    /// 操作ボタンのキーを送る。Enter と Space は選択肢を決めうるので、見ていた画面から確認が変わっていたら送らない
+    func press(_ key: String, in row: Row, seen: Screen) async throws -> SendResult {
+        if key == "Enter" || key == "Space" {
+            let now = try await screen(row)
+            guard now.confirm == seen.confirm else { return .changed }
+            // 番号も (y/n) も無い確認画面は confirm が空なので、状態と表示で比べる
+            if now.status == "waiting" {
+                guard seen.status == "waiting", !now.confirm.isEmpty || now.history == seen.history else { return .changed }
+            }
+        }
+        _ = try await runner.run(try SharedScripts.shared.keyScript(row.session.name, key: key), on: row.host)
+        return .sent
+    }
+
     func escape(_ row: Row) async throws {
         _ = try await runner.run(try SharedScripts.shared.keyScript(row.session.name, key: "Escape"), on: row.host)
     }
