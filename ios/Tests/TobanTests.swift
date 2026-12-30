@@ -158,7 +158,8 @@ final class TobanTests: XCTestCase {
             print("SSH_TIME \(step) \(String(format: "%.2f", Date().timeIntervalSince(last)))s")
             last = Date()
         }
-        let runner = SSHRunner()
+        // CI のシミュレータは最初の接続が 20 秒を超えることがあるので、試験では長く待つ
+        let runner = SSHRunner(limitSeconds: 90)
         let first = try await runner.run("echo こんにちは\n", on: host)
         XCTAssertEqual(first.stdout, "こんにちは\n")
         XCTAssertNotNil(HostKeys.known(host))
@@ -181,7 +182,7 @@ final class TobanTests: XCTestCase {
         // 覚えた確認鍵と違えば、つながない
         HostKeys.remember("ssh-ed25519 AAAA", for: host)
         do {
-            _ = try await SSHRunner().run("true\n", on: host)
+            _ = try await SSHRunner(limitSeconds: 90).run("true\n", on: host)
             XCTFail("確認鍵が違うのにつないだ")
         } catch {
             XCTAssertEqual(error.localizedDescription, SSHFailure.hostKeyChanged.localizedDescription)
