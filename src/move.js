@@ -127,6 +127,7 @@ p=$(sed -n 's/.*"pid": *\\([0-9][0-9]*\\).*/\\1/p' "$x" 2>/dev/null | head -n 1)
 done; :`)).split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }),
     alive: async (pid) => String(await sh(`kill -0 ${Number(pid)} 2>/dev/null && echo 1; :`)).trim() === '1',
     end: (name) => sh(endSessionScript(name)),
+    tmux: async () => String(await sh('command -v tmux >/dev/null 2>&1 && echo 1; :')).trim() === '1', // 移した先で起動するのに要る
     pack: (id) => {
       checkId(id);
       return sh(`${CONFIG}
@@ -174,7 +175,9 @@ function findSession(list, pane, cwd) {
 // 移せない理由。種類だけで分かるもの
 function kindError(pane) {
   const a = AGENTS[pane.agent];
-  return a?.run && !a.move ? `${a.name} は、まだ別の端末へ移せません（移せるのは Claude Code だけです）。` : '';
+  if (a?.run && !a.move) return `${a.name} は、まだ別の端末へ移せません（移せるのは Claude Code だけです）。`;
+  // このPCの会話は作業フォルダでも探すので、何が動いているか分からない画面では、別の会話を取り違える
+  return pane.place !== 'ssh' && !a?.move ? 'このPCの「ターミナル」「その他」の画面は移せません（移せるのは Claude Code の画面だけです）。' : '';
 }
 
 const refuse = (message) => { throw new Error(message); };
@@ -230,6 +233,7 @@ async function check(src, dst, pane) {
     if (!/\d+\.\d+\.\d+ \(Claude Code\)/.test(claude)) refuse('移し先に Claude Code が入っていません。');
     if (/"loggedIn": *false/.test(claude)) refuse('移し先の Claude Code がログインしていません。移し先の端末で claude を実行してログインしてください。');
     if (!/"loggedIn": *true/.test(claude)) refuse('移し先の Claude Code がログインしているかを確かめられません。もう一度試すか、移し先の Claude Code を更新してください。');
+    if (dst.ssh && !(await dst.tmux())) refuse('移し先の接続先に tmux が入っていません。');
     const base = await dst.base(s.repo.split('/')[1]);
     if (await dst.exists(dst.join(base, '.git'))) checkOrigin(await tryText(dst.git(base, ['config', '--get', 'remote.origin.url'])), s.repo, base);
     const mode = await branchMode(src, dst, base, s);
