@@ -28,7 +28,7 @@ function world(t) {
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   const ssh = path.join(tmp, 'ssh');
   // 引数の最後が接続先で動かすコマンド、その前が接続先の名前
-  fs.writeFileSync(ssh, `#!/bin/bash\nn=$#; host=\${@:n-1:1}; cmd=\${!n}\n[ -e "${tmp}/down" ] && { echo 'Connection timed out' >&2; exit 255; }\nexport HOME="${tmp}/$host" SHELL=/bin/bash GIT_CONFIG_NOSYSTEM=1; unset CLAUDE_CONFIG_DIR XDG_CONFIG_HOME; cd; exec sh -c "$cmd"\n`, { mode: 0o755 });
+  fs.writeFileSync(ssh, `#!/bin/bash\nn=$#; host=\${@:n-1:1}; cmd=\${!n}\n[ -e "${tmp}/down" ] && { echo 'Connection timed out' >&2; exit 255; }\nexport HOME="${tmp}/$host" SHELL=/bin/bash GIT_CONFIG_NOSYSTEM=1; unset CLAUDE_CONFIG_DIR XDG_CONFIG_HOME; cd; [ -e path ] && PATH=$(/bin/cat path); exec sh -c "$cmd"\n`, { mode: 0o755 });
   const isPc = (h) => ['local', 'pc2'].includes(h);
   const place = (h) => (isPc(h) ? localPlace({ workRoot: path.join(homes[h], 'agent-work'), home: homes[h], env: env(h) }) : sshPlace(h, { ssh }));
   const kids = [];
@@ -117,6 +117,7 @@ test('移せないものは、実行する前に理由を出す', posix, async (
   const w = world(t), s = w.source('a'), src = w.place('a'), dst = w.place('local');
   const why = async (pane = s.pane) => (await check(src, dst, pane)).error;
   for (const agent of ['codex', 'gemini', 'deepseek']) assert.match(await why({ ...s.pane, agent }), /まだ別の端末へ移せません/);
+  for (const agent of ['shell', 'custom']) assert.match(await why({ agent, place: 'local', dir: s.dir }), /このPCの「ターミナル」「その他」の画面は移せません/);
   assert.match(await why({ ...s.pane, tmux: 'wor' }), /会話を特定できません/);
   const record = (x) => fs.writeFileSync(s.file, JSON.stringify({ ...s.record, ...x }));
   for (const status of ['busy', 'waiting']) { record({ status }); assert.match(await why(), /手が止まってから/); }
@@ -135,6 +136,14 @@ test('移せないものは、実行する前に理由を出す', posix, async (
   fs.rmSync(path.join(w.homes.local, 'bin', 'claude')); fs.writeFileSync(path.join(w.homes.local, '.bash_profile'), `export PATH=${path.join(w.homes.local, 'bin')}\n`);
   assert.match(await why(), /Claude Code が入っていません/);
   fs.writeFileSync(path.join(w.tmp, 'down'), ''); assert.match(await why(), /timed out/);
+});
+
+test('移し先の接続先に tmux が無ければ、実行する前に理由を出す', posix, async (t) => {
+  const w = world(t), s = w.source('a'), bin = path.join(w.tmp, 'sh-only');
+  // 接続先 b の PATH を sh だけにする
+  fs.mkdirSync(bin); fs.symlinkSync('/bin/sh', path.join(bin, 'sh'));
+  fs.writeFileSync(path.join(w.homes.b, 'path'), bin);
+  assert.equal((await check(w.place('a'), w.place('b'), s.pane)).error, '移し先の接続先に tmux が入っていません。');
 });
 
 test('準備の間に元が変わったら、止めずにやめて、移し先に残さない', posix, async (t) => {
