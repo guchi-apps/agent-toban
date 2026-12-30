@@ -95,6 +95,23 @@ final class TobanTests: XCTestCase {
         XCTAssertTrue(store.groups.flatMap(\.rows).contains { $0.id == row.id })
     }
 
+    func testEndRemovesRow() async throws {
+        let (store, row) = try await demoRow()
+        await store.end(row)
+        XCTAssertNil(store.endFailure)
+        XCTAssertEqual(store.ended?.rowID, row.id)
+        XCTAssertFalse(store.groups.flatMap(\.rows).contains { $0.id == row.id })
+    }
+
+    func testEndFailureKeepsRow() async throws {
+        let store = Store(runner: FailingEndRunner(), hosts: [DemoRunner.host])
+        await store.refresh()
+        let row = try XCTUnwrap(store.todo.first)
+        await store.end(row)
+        XCTAssertEqual(store.endFailure?.message, "だめでした")
+        XCTAssertTrue(store.groups.flatMap(\.rows).contains { $0.id == row.id })
+    }
+
     func testAgentsAndReposComeFromSharedScripts() async throws {
         XCTAssertEqual(try SharedScripts.shared.agentList().map(\.id), ["claude", "codex", "gemini", "deepseek"])
         let repos = try await Store(runner: DemoRunner(), hosts: [DemoRunner.host]).repos(on: DemoRunner.host)
@@ -170,5 +187,12 @@ final class TobanTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription, SSHFailure.hostKeyChanged.localizedDescription)
         }
         lap("確認鍵の違い")
+    }
+}
+
+private struct FailingEndRunner: Runner {
+    func run(_ script: String, on host: SSHHost) async throws -> CommandResult {
+        if script.contains("kill-session") { throw SSHFailure.command("だめでした") }
+        return try await DemoRunner().run(script, on: host)
     }
 }

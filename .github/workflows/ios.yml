@@ -78,6 +78,10 @@ jobs:
           sleep 10
           xcrun simctl io "$UDID" screenshot shots/ios-session.png
           xcrun simctl terminate "$UDID" com.gucchii.agenttoban
+          xcrun simctl launch "$UDID" com.gucchii.agenttoban -demo -demoSession -demoEnd
+          sleep 10
+          xcrun simctl io "$UDID" screenshot shots/ios-end.png
+          xcrun simctl terminate "$UDID" com.gucchii.agenttoban
           xcrun simctl launch "$UDID" com.gucchii.agenttoban -demo -demoNew
           sleep 10
           xcrun simctl io "$UDID" screenshot shots/ios-new.png
