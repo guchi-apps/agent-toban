@@ -111,6 +111,7 @@ async function start(pane, resume) {
   const v = views.get(pane.id);
   stopReading(v);
   v.over?.remove(); v.over = null;
+  v.keep = false;
   if (!resume) v.used = ''; // 新しい会話には、前のモデル名を残さない
   refit(v);
   setStatus(v, 'starting');
@@ -285,6 +286,7 @@ async function runMove() {
   const msg = `移せませんでした。${res.error}`;
   if (res.back || !v.running) {
     $('#dlg-move').close();
+    v.keep = true; // 元のセッションは無くなっていても、理由と「続きから開く」を残す
     stopped(v, msg);
     if (res.back) v.over.replaceChildren(el('p', { textContent: msg }), el('button', { textContent: `${deviceOf(p)}で続きから開く`, onclick: () => replacePane(v, movedPane(v, p.place, p.host, res.back)) }));
     return;
@@ -348,7 +350,8 @@ function setStatus(v, s) {
   const ssh = v.pane.place === 'ssh';
   v.closeBtn.hidden = !ssh && s !== 'stopped';
   v.endBtn.hidden = !ssh && s === 'stopped';
-  v.moveBtn.hidden = s === 'stopped' || s === 'failed';
+  // このPCの「ターミナル」「その他」は、どの会話かを取り違えるので移せない（move.js の kindError）
+  v.moveBtn.hidden = s === 'stopped' || s === 'failed' || (!ssh && !AGENTS[v.pane.agent].run);
   renderSide();
 }
 // data-s は端末の動き、data-turn は人に見せる状態。未読の返答（done）は太字にする
@@ -817,7 +820,7 @@ function closeGone(target, sessions) {
     if (p.place !== 'ssh' || p.host !== target) continue;
     if (sessions.some((s) => s.name === p.tmux)) {
       if (!p.seen && !p.attach && Date.now() - v.startedAt >= QUICK_EXIT) { p.seen = true; save(); }
-    } else if ((p.seen || p.attach) && v.status === 'stopped' && !v.ending) { unstar(starKey(p)); removePane(p.id, false); }
+    } else if ((p.seen || p.attach) && v.status === 'stopped' && !v.ending && !v.keep) { unstar(starKey(p)); removePane(p.id, false); }
   }
 }
 async function removeHost(h) {

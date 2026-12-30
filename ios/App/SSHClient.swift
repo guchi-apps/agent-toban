@@ -215,19 +215,23 @@ protocol Runner: Sendable {
 /// 接続先ごとに1本の接続を使い回す
 actor SSHRunner: Runner {
     private var connections: [SSHHost: Task<Channel, Error>] = [:]
+    /// 認証と、1回のコマンドのそれぞれを待つ上限
+    private let limit: TimeAmount
+
+    init(limitSeconds: Int64 = 20) { limit = .seconds(limitSeconds) }
 
     func run(_ script: String, on host: SSHHost) async throws -> CommandResult {
-        let task = connections[host] ?? Task { try await Self.connect(host) }
+        let task = connections[host] ?? Task { [limit] in try await Self.connect(host, limit: limit) }
         connections[host] = task
         do {
             var channel = try await task.value
             if !channel.isActive {
                 drop(host, task)
-                let next = connections[host] ?? Task { try await Self.connect(host) }
+                let next = connections[host] ?? Task { [limit] in try await Self.connect(host, limit: limit) }
                 connections[host] = next
                 channel = try await next.value
             }
-            return try await Self.exec(script, on: channel)
+            return try await Self.exec(script, on: channel, limit: limit)
         } catch {
             drop(host, task)
             throw error
@@ -248,7 +252,7 @@ actor SSHRunner: Runner {
         Task { try? await task.value.close().get() }
     }
 
-    private static func connect(_ host: SSHHost) async throws -> Channel {
+    private static func connect(_ host: SSHHost, limit: TimeAmount) async throws -> Channel {
         let key = try AppKey.load()
         let group = MultiThreadedEventLoopGroup.singleton
         let ready = group.next().makePromise(of: Void.self)
@@ -275,7 +279,7 @@ actor SSHRunner: Runner {
             ready.fail(error)
             throw SSHFailure.command("\(host.address) につながりません。Tailscale がつながっているかを確認してください。")
         }
-        let timeout = channel.eventLoop.scheduleTask(in: .seconds(20)) {
+        let timeout = channel.eventLoop.scheduleTask(in: limit) {
             ready.fail(SSHFailure.timeout)
             channel.close(promise: nil)
         }
@@ -289,11 +293,11 @@ actor SSHRunner: Runner {
         return channel
     }
 
-    private static func exec(_ script: String, on channel: Channel) async throws -> CommandResult {
+    private static func exec(_ script: String, on channel: Channel, limit: TimeAmount) async throws -> CommandResult {
         let result = channel.eventLoop.makePromise(of: CommandResult.self)
         let child = channel.eventLoop.makePromise(of: Channel.self)
         child.futureResult.whenFailure { result.fail($0) }
-        let timeout = channel.eventLoop.scheduleTask(in: .seconds(20)) {
+        let timeout = channel.eventLoop.scheduleTask(in: limit) {
             child.fail(SSHFailure.timeout)
             result.fail(SSHFailure.timeout)
         }
