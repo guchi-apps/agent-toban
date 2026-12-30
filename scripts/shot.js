@@ -17,6 +17,9 @@ const { start, stop } = require('./preview');
   await page.screenshot({ path: path.join(out, 'main.png') });
   // PRを出し終えた画面
   await page.click('#session-list button[data-pane=merged]'); await page.waitForSelector('.pane.focus .pr:not([hidden])'); await page.screenshot({ path: path.join(out, 'merged.png') });
+  // 別の端末へ移す画面（移せるとき・移せないとき）
+  await page.click('.pane.focus button.move'); await page.waitForSelector('#move-info:not([hidden])'); await page.screenshot({ path: path.join(out, 'move.png') }); await page.click('#move-cancel');
+  await page.click('#session-list button[data-pane=idle]'); await page.click('.pane.focus button.move'); await page.waitForSelector('#move-error:not(:empty)'); await page.screenshot({ path: path.join(out, 'move-no.png') }); await page.click('#move-cancel');
   // 端末のリンクから開いた画像
   await page.click('#session-list button[data-pane=done]');
   const link = page.locator('.pane.focus .xterm-rows span', { hasText: 'グラフを開く' }).first();
@@ -41,5 +44,5 @@ const { start, stop } = require('./preview');
   await page.screenshot({ path: path.join(out, 'empty.png') });
   await b.close(); stop();
   if (errors.length) { console.error(errors.join('\n')); process.exit(1); }
-  console.log('shots/ に保存しました: main.png merged.png narrow.png link.png file.png missing.png reader.png reader-none.png keys.png settings.png dialog.png repos.png deepseek.png empty.png');
+  console.log('shots/ に保存しました: main.png merged.png move.png move-no.png narrow.png link.png file.png missing.png reader.png reader-none.png keys.png settings.png dialog.png repos.png deepseek.png empty.png');
 })().catch((e) => { console.error(e); process.exit(1); });

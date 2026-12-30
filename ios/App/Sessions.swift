@@ -16,6 +16,17 @@ struct Row: Identifiable, Hashable {
     var id: String { "\(host.id):\(session.name)" }
 }
 
+/// 終了できた行。同じ名前をもう一度終了しても変化が分かるように、毎回別の値にする
+struct Ended: Equatable {
+    var rowID: String
+    var token = UUID()
+}
+
+struct EndFailure {
+    var row: Row
+    var message: String
+}
+
 /// 送った結果。確認の画面が変わっていたら送らない
 enum SendResult {
     case sent
@@ -28,6 +39,12 @@ enum SendResult {
 final class Store: ObservableObject {
     @Published private(set) var hosts: [SSHHost] = []
     @Published private(set) var lists: [UUID: HostSessions] = [:]
+    /// 終了の手順を実行している行
+    @Published private(set) var ending: Set<String> = []
+    @Published private(set) var ended: Ended?
+    @Published var endFailure: EndFailure?
+    /// 接続先ごとの終了した回数。終了の前に始めた一覧の読み込みは、結果を捨てる
+    private var endCount: [UUID: Int] = [:]
 
     private let runner: Runner
     private let persist: Bool
@@ -78,6 +95,7 @@ final class Store: ObservableObject {
 
     private func refresh(_ host: SSHHost) async {
         var list = lists[host.id] ?? HostSessions(host: host)
+        let before = endCount[host.id]
         do {
             let output = try await runner.run(try SharedScripts.shared.listScript(), on: host)
             list.sessions = try SharedScripts.shared.parseList(output.stdout).sorted { $0.name < $1.name }
@@ -88,6 +106,8 @@ final class Store: ObservableObject {
             list.error = error.localizedDescription
         }
         list.loaded = true
+        // 読んでいる間に終了した分が、一覧に戻らないようにする
+        guard endCount[host.id] == before else { return }
         if hosts.contains(where: { $0.id == host.id }) { lists[host.id] = list }
     }
 
@@ -107,6 +127,26 @@ final class Store: ObservableObject {
         if !list.sessions.contains(where: { $0.name == plan.session.name }) { list.sessions.append(plan.session) }
         lists[host.id] = list
         return Row(host: host, session: plan.session)
+    }
+
+    /* 終了する */
+
+    func endMessage(_ row: Row) -> String {
+        (try? SharedScripts.shared.endMessage(row.session, host: row.host.name)) ?? "作業中の処理は中断されます。"
+    }
+
+    /// 失敗したら、止まっていないかもしれないので行を残す
+    func end(_ row: Row) async {
+        guard ending.insert(row.id).inserted else { return }
+        defer { ending.remove(row.id) }
+        do {
+            _ = try await runner.run(try SharedScripts.shared.endScript(row.session.name), on: row.host)
+            endCount[row.host.id, default: 0] += 1
+            lists[row.host.id]?.sessions.removeAll { $0.name == row.session.name }
+            ended = Ended(rowID: row.id)
+        } catch {
+            endFailure = EndFailure(row: row, message: error.localizedDescription)
+        }
     }
 
     private var rows: [Row] {
@@ -150,6 +190,20 @@ final class Store: ObservableObject {
     func send(_ text: String, to row: Row, force: Bool = false) async throws -> SendResult {
         if !force, try await screen(row).status == "waiting" { return .needsConfirm }
         _ = try await runner.run(try SharedScripts.shared.textScript(row.session.name, text: text), on: row.host)
+        return .sent
+    }
+
+    /// 操作ボタンのキーを送る。Enter と Space は選択肢を決めうるので、見ていた画面から確認が変わっていたら送らない
+    func press(_ key: String, in row: Row, seen: Screen) async throws -> SendResult {
+        if key == "Enter" || key == "Space" {
+            let now = try await screen(row)
+            guard now.confirm == seen.confirm else { return .changed }
+            // 番号も (y/n) も無い確認画面は confirm が空なので、状態と表示で比べる
+            if now.status == "waiting" {
+                guard seen.status == "waiting", !now.confirm.isEmpty || now.history == seen.history else { return .changed }
+            }
+        }
+        _ = try await runner.run(try SharedScripts.shared.keyScript(row.session.name, key: key), on: row.host)
         return .sent
     }
 

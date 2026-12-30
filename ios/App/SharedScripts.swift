@@ -137,6 +137,8 @@ final class SharedScripts {
     }
     func textScript(_ name: String, text: String) throws -> String { try string("textScript", [name, text]) }
     func keyScript(_ name: String, key: String) throws -> String { try string("keyScript", [name, key]) }
+    func endScript(_ name: String) throws -> String { try string("endScript", [name]) }
+    func endMessage(_ session: Session, host: String) throws -> String { try string("endMessage", [try object(session), host]) }
     func agentList() throws -> [AgentKind] { try decode([AgentKind].self, "agentList", []) }
     func startPlan(_ form: StartForm) throws -> StartPlan { try decode(StartPlan.self, "startPlan", [try object(form)]) }
     func repoScript() throws -> String { try string("repoScript", []) }

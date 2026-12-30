@@ -25,6 +25,7 @@ struct SessionList: View {
     @Environment(\.scenePhase) private var phase
     @State private var settings = false
     @State private var adding = false
+    @State private var endTarget: Row?
 
     var body: some View {
         List {
@@ -74,6 +75,7 @@ struct SessionList: View {
                 try? await Task.sleep(for: .seconds(10))
             }
         }
+        .confirmEnd($endTarget)
         .sheet(isPresented: $settings) { SettingsView() }
         .sheet(isPresented: $adding) {
             NewSessionView { row in
@@ -100,6 +102,12 @@ struct SessionList: View {
                 .foregroundStyle(.secondary)
             }
         }
+        // 確認の前に行が消えないよう、role は付けない
+        .swipeActions(edge: .trailing) {
+            Button("終了する") { endTarget = row }
+                .tint(.red)
+                .disabled(store.ending.contains(row.id))
+        }
     }
 }
 
@@ -107,8 +115,12 @@ struct SessionList: View {
 
 struct SessionView: View {
     let row: Row
+    /// 終了の確認を開いた状態で始める（画面の確認用）
+    var startEnding = false
 
     @EnvironmentObject private var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @State private var endTarget: Row?
     @Environment(\.scenePhase) private var phase
     @State private var screen: Screen?
     @State private var error: String?
@@ -116,6 +128,8 @@ struct SessionView: View {
     @State private var text = ""
     @State private var sending = false
     @State private var confirmSend = false
+
+    private var ending: Bool { store.ending.contains(row.id) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -136,15 +150,39 @@ struct SessionView: View {
             if let error { banner(error, .red) }
             if let notice { banner(notice, .secondary) }
             if let screen, screen.status == "waiting" { card(screen) }
+            keys
             input
         }
         .background(screenBackground)
         .navigationTitle(row.session.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Text(screen?.statusText ?? row.session.statusText)
-                .font(.caption)
-                .foregroundStyle(statusColor(screen?.status ?? row.session.status))
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(row.session.title).font(.headline).lineLimit(1)
+                    Text(ending ? "終了しています…" : screen?.statusText ?? row.session.statusText)
+                        .font(.caption)
+                        .foregroundStyle(statusColor(screen?.status ?? row.session.status))
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button(role: .destructive) { endTarget = row } label: {
+                        Label("終了する", systemImage: "xmark.circle")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .accessibilityLabel("その他の操作")
+                .disabled(ending)
+            }
+        }
+        .confirmEnd($endTarget)
+        .onChange(of: store.ended) { _, ended in
+            if ended?.rowID == row.id { dismiss() }
+        }
+        .onAppear {
+            if startEnding { endTarget = row }
         }
         .task(id: phase == .active) {
             guard phase == .active else { return }
@@ -192,12 +230,47 @@ struct SessionView: View {
                     Text(choice.label).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.bordered)
-                .disabled(sending)
+                .disabled(sending || ending)
             }
         }
         .padding(12)
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(amber, lineWidth: 1))
         .padding(.horizontal, 8)
+    }
+
+    /// 矢印で選ぶ画面を進めるための操作ボタン。入力欄の文章は送らない
+    private var keys: some View {
+        HStack(spacing: 6) {
+            key("Left", "左", narrow: true) { Image(systemName: "arrow.left") }
+            key("Up", "上", narrow: true) { Image(systemName: "arrow.up") }
+            key("Down", "下", narrow: true) { Image(systemName: "arrow.down") }
+            key("Right", "右", narrow: true) { Image(systemName: "arrow.right") }
+            key("Space", "スペース") { Text("Space") }
+            key("Tab", "タブ") { Text("Tab") }
+            key("Enter", "決定（Enter）") { Text("Enter") }
+        }
+        .font(.footnote)
+        .padding(.horizontal, 8)
+        .padding(.top, 8)
+    }
+
+    /// narrow は矢印。幅を詰めて、文字のボタンが欠けないようにする
+    private func key(_ name: String, _ label: String, narrow: Bool = false, @ViewBuilder content: () -> some View) -> some View {
+        Button {
+            guard let seen = screen else { return }
+            act { try await store.press(name, in: row, seen: seen) }
+        } label: {
+            content()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(width: narrow ? 16 : nil)
+                .frame(maxWidth: narrow ? nil : .infinity, minHeight: 22)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 8))
+        // 画面を読めていない間は、何に効くか分からないので押せない
+        .disabled(sending || ending || screen == nil || error != nil)
+        .accessibilityLabel(label)
     }
 
     private var input: some View {
@@ -206,7 +279,7 @@ struct SessionView: View {
                 act { try await store.escape(row); return .sent }
             }
             .buttonStyle(.bordered)
-            .disabled(sending)
+            .disabled(sending || ending)
             .accessibilityLabel("中断（Esc）")
             TextField("指示を送る", text: $text, axis: .vertical)
                 .lineLimit(1...5)
@@ -217,7 +290,7 @@ struct SessionView: View {
                 Image(systemName: "paperplane.fill")
             }
             .buttonStyle(.borderedProminent)
-            .disabled(sending || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(sending || ending || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityLabel("送信")
         }
         .padding(8)
@@ -229,6 +302,8 @@ struct SessionView: View {
             error = nil
         } catch is CancellationError {
         } catch {
+            // 終了の実行中は、画面が読めなくなって当然なので出さない
+            if ending { return }
             self.error = error.localizedDescription
             // 古い画面の選択肢を押せないようにする
             screen?.options = []
@@ -269,6 +344,50 @@ struct SessionView: View {
             if ask { confirmSend = true }
         }
     }
+}
+
+/* 終了する */
+
+/// 終了は取り消せないので、必ず確認する
+private struct ConfirmEnd: ViewModifier {
+    @Binding var target: Row?
+    @EnvironmentObject private var store: Store
+
+    func body(content: Content) -> some View {
+        content.alert(
+            "「\(target?.session.title ?? "")」を終了しますか？",
+            isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
+            presenting: target
+        ) { row in
+            Button("キャンセル", role: .cancel) {}
+            Button("終了する", role: .destructive) { Task { await store.end(row) } }
+        } message: { row in
+            Text(store.endMessage(row))
+        }
+    }
+}
+
+/// 画面を移ったあとでも失敗に気づけるように、一番外側に付ける
+private struct EndFailureAlert: ViewModifier {
+    @ObservedObject var store: Store
+
+    func body(content: Content) -> some View {
+        content.alert(
+            "「\(store.endFailure?.row.session.title ?? "")」を終了できませんでした",
+            isPresented: Binding(get: { store.endFailure != nil }, set: { if !$0 { store.endFailure = nil } }),
+            presenting: store.endFailure
+        ) { failure in
+            Button("閉じる", role: .cancel) {}
+            Button("もう一度試す") { Task { await store.end(failure.row) } }
+        } message: { failure in
+            Text(failure.message)
+        }
+    }
+}
+
+extension View {
+    func confirmEnd(_ target: Binding<Row?>) -> some View { modifier(ConfirmEnd(target: target)) }
+    func endFailureAlert(_ store: Store) -> some View { modifier(EndFailureAlert(store: store)) }
 }
 
 /* 設定 */

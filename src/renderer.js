@@ -75,8 +75,9 @@ function mount(pane) {
   // 閉じる = 画面から外すだけ。終了する = エージェントを止める
   const closeBtn = el('button', { textContent: '閉じる', title: pane.place === 'ssh' ? '画面から外します。エージェントは動き続けます' : '', onclick: () => removePane(pane.id) });
   const endBtn = el('button', { className: 'end', textContent: '終了する', title: 'エージェントを止めます', onclick: () => endPane(pane.id) });
+  const moveBtn = el('button', { className: 'move', textContent: '移す', title: '会話と作業フォルダを別の端末へ移して、続きから開きます', onclick: () => openMove(pane.id) });
   const head = el('header', {}, el('span', { className: 'lamp' }), title, originIcon(pane), model,
-    el('span', { className: 'where', textContent: placeText(pane), title: placeText(pane) + optsText(pane) }), prBtn, st, closeBtn, endBtn);
+    el('span', { className: 'where', textContent: placeText(pane), title: placeText(pane) + optsText(pane) }), prBtn, st, moveBtn, closeBtn, endBtn);
   const box = el('div', { className: 'term' });
   const root = el('section', { className: 'pane' }, head, box);
   root.dataset.id = pane.id;
@@ -85,7 +86,7 @@ function mount(pane) {
   term.open(box);
   box.terminal = term; // 中ボタンの自動スクロール（autoscroll.js）が使う
 
-  const v = { pane, term, fit, root, box, st, model, prBtn, used: '', polledModelAt: 0, title, closeBtn, endBtn, card: null, status: 'starting', running: false, lastOut: 0, quietSince: 0, over: null, reading: null };
+  const v = { pane, term, fit, root, box, st, model, prBtn, used: '', polledModelAt: 0, title, moveBtn, closeBtn, endBtn, card: null, status: 'starting', running: false, lastOut: 0, quietSince: 0, over: null, reading: null };
   views.set(pane.id, v);
 
   term.onData((d) => { if (v.running) bridge.write(pane.id, d); });
@@ -150,7 +151,7 @@ function stopped(v, msg, sameAgain) {
   if (canResume && !sameAgain) kids.push(el('button', { textContent: '続きから開く', onclick: () => start(p, true) }));
   kids.push(el('button', {
     textContent: ssh ? '再接続' : canResume ? '新しい会話で開く' : 'もう一度開く',
-    onclick: () => { if (!ssh) delete p.topic; if (AGENTS[p.agent].log && p.started && !ssh) p.sessionId = crypto.randomUUID(); v.term.reset(); start(p, false); },
+    onclick: () => { if (!ssh) delete p.topic; if (AGENTS[p.agent].log && p.started && !ssh) { p.sessionId = crypto.randomUUID(); delete p.resumed; } v.term.reset(); start(p, false); },
   }));
   v.over = el('div', { className: 'over' }, ...kids);
   v.root.append(v.over);
@@ -160,6 +161,7 @@ bridge.onData((id, d) => { const v = views.get(id); if (v) { v.lastOut = Date.no
 bridge.onExit((id, code) => {
   const v = views.get(id); if (!v) return;
   v.running = false;
+  if (v.moving) return; // 移すために止めた。続きは runMove が決める
   const ssh = v.pane.place === 'ssh';
   let msg = code === 0 ? '終了しました。' : `終了しました（コード ${code}）。`;
   if (ssh && code === 255) msg = 'SSH接続が切れました。接続先のエージェントは動き続けています。';
@@ -213,6 +215,89 @@ async function removePane(id, grab = true) {
   if (!local) refreshHost(v.pane.host);
 }
 
+/* ---------- 別の端末へ移す ---------- */
+let moving = null; // 開いている「移す」画面 { v, to, running }。to は接続先、このPCなら ''
+const canMoveNow = (v) => v.running && !['starting', 'busy', 'waiting'].includes(v.status);
+function openMove(id) {
+  const v = views.get(id), p = v?.pane; if (!v || v.ending) return;
+  const places = [['', 'このPC'], ...state.hosts.map((h) => [h.target, `${h.name}（SSH）`])].filter(([to]) => to !== paneHost(p));
+  $('#m-title').textContent = `「${p.title}」を移す`;
+  $('#m-place').replaceChildren(...places.map(([value, textContent]) => el('option', { value, textContent })));
+  $('#row-move-place').hidden = !places.length;
+  moving = { v };
+  $('#dlg-move').showModal();
+  if (places.length) checkMove(); else drawMove({ error: '移し先がありません。設定（⚙）の「SSH接続先」で追加してください。' });
+}
+// res: { ok, moves, notes } か { error }。渡さなければ調べている途中
+function drawMove(res, busy = '') {
+  const list = (title, items) => (items.length ? [el('h2', { textContent: title }), el('ul', {}, ...items.map((t) => el('li', { textContent: t })))] : []);
+  $('#move-info').replaceChildren(...(res?.ok ? [...list('移るもの', res.moves), ...list('確認してください', res.notes)] : []));
+  $('#move-info').hidden = !res?.ok;
+  $('#move-status').textContent = busy || (res ? '' : '移せるかを調べています…');
+  $('#move-error').textContent = res?.error || '';
+  $('#move-go').disabled = !res?.ok || !!busy;
+  $('#m-place').disabled = $('#move-cancel').disabled = !!busy;
+}
+async function checkMove() {
+  const m = moving = { v: moving.v, to: $('#m-place').value }, p = m.v.pane;
+  drawMove();
+  const res = canMoveNow(m.v) ? await bridge.moveCheck(p, m.to || null).catch((e) => ({ error: cleanErr(e) })) : { error: '作業中か、返事を待っているところです。手が止まってから移してください。' };
+  if (moving !== m) return;
+  if (res.ok) {
+    if (originOf(p) === 'deck') res.notes.push('IssueDeck からは、このセッションが終了したように見えます。');
+    res.notes.push(`${deviceOf(p)}のエージェントは止まります。作業フォルダはそのまま残ります。`);
+  }
+  m.res = res; drawMove(res);
+}
+// 移した先（または元）で続きから開くペイン
+function movedPane(v, place, host, { dir, sessionId, repo }) {
+  const p = v.pane, id = crypto.randomUUID(), mine = p.agent === 'claude';
+  const known = [...AGENTS.claude.models, ...AGENTS.claude.older].map(([value]) => value);
+  const used = v.used || sessionOf(p)?.model, model = known.includes(used) ? used : mine && p.model;
+  const { num, name } = paneLabel(p, ''), named = p.renamed || !!p.issue;
+  const pane = { id, title: named ? [num, name].filter(Boolean).join(' ') : p.title === p.tmux || !mine ? `${baseName(repo || p.repo || p.title)} · ${AGENTS.claude.name}` : p.title, agent: 'claude', command: '', dir, place, sessionId, resumed: true };
+  if (named) pane.renamed = true;
+  if (model) pane.model = model;
+  if (mine && p.effort) pane.effort = p.effort;
+  if (repo || prRepo(p)) pane.repo = repo || prRepo(p);
+  if (p.topic) pane.topic = p.topic;
+  if (place === 'ssh') Object.assign(pane, { host, tmux: `toban-claude-${id.slice(0, 6)}` });
+  return pane;
+}
+async function replacePane(v, pane) {
+  const key = starKey(v.pane), star = starred(key);
+  await removePane(v.pane.id, false);
+  unstar(key);
+  addPane(pane);
+  if (star) toggleStar(starKey(pane));
+}
+async function runMove() {
+  const m = moving, { v, to } = m, p = v.pane;
+  if (!canMoveNow(v)) return checkMove();
+  m.running = v.moving = v.ending = true; // 終わっても、画面を自動で閉じない
+  drawMove(m.res, '準備しています…');
+  const res = await bridge.moveRun(p.id, p, to || null).catch((e) => ({ error: cleanErr(e) }));
+  m.running = v.moving = v.ending = false;
+  if (!res.error) {
+    $('#dlg-move').close();
+    return replacePane(v, movedPane(v, to ? 'ssh' : 'local', to, res));
+  }
+  const msg = `移せませんでした。${res.error}`;
+  if (res.back || !v.running) {
+    $('#dlg-move').close();
+    stopped(v, msg);
+    if (res.back) v.over.replaceChildren(el('p', { textContent: msg }), el('button', { textContent: `${deviceOf(p)}で続きから開く`, onclick: () => replacePane(v, movedPane(v, p.place, p.host, res.back)) }));
+    return;
+  }
+  drawMove({ error: msg });
+  if (!$('#dlg-move').open) toast(v, msg, true, false); // Esc の連打では、止めても閉じることがある
+}
+bridge.onMoveStep((id, text) => { if (moving?.running && moving.v.pane.id === id) $('#move-status').textContent = text; });
+$('#m-place').onchange = checkMove;
+$('#dlg-move form').onsubmit = (e) => { e.preventDefault(); if (!$('#move-go').disabled) runMove(); };
+$('#dlg-move').addEventListener('cancel', (e) => { if (moving?.running) e.preventDefault(); }); // 途中では閉じさせない
+$('#dlg-move').onclose = () => { if (!moving?.running) moving = null; };
+
 function rename(v) {
   const input = el('input', { value: v.pane.title });
   let over = false;
@@ -263,6 +348,7 @@ function setStatus(v, s) {
   const ssh = v.pane.place === 'ssh';
   v.closeBtn.hidden = !ssh && s !== 'stopped';
   v.endBtn.hidden = !ssh && s === 'stopped';
+  v.moveBtn.hidden = s === 'stopped' || s === 'failed';
   renderSide();
 }
 // data-s は端末の動き、data-turn は人に見せる状態。未読の返答（done）は太字にする

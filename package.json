@@ -1,7 +1,7 @@
 {
   "name": "agent-toban",
   "productName": "Agent Pit",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "private": true,
   "description": "複数の AI エージェントを並べて動かす Windows デスクトップアプリ",
   "main": "src/main.js",
@@ -9,7 +9,7 @@
     "start": "electron .",
     "dev": "node scripts/preview.js",
     "shot": "node scripts/shot.js",
-    "test": "node --test test/unit.test.js",
+    "test": "node --test test/unit.test.js test/move.test.js",
     "test:app": "xvfb-run -a node test/app.e2e.js",
     "test:windows": "node test/windows.e2e.js",
     "dist": "electron-builder --win nsis --x64 --publish never"

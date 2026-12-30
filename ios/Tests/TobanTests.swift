@@ -1,6 +1,18 @@
 import XCTest
 @testable import AgentToban
 
+/// 番号の無い確認画面だけを返す接続先
+private struct TrustRunner: Runner {
+    func run(_ script: String, on host: SSHHost) async throws -> CommandResult {
+        guard let range = script.range(of: #"@@[0-9A-F-]{36}H"#, options: .regularExpression) else {
+            return CommandResult(stdout: "", stderr: "", status: 0)
+        }
+        let nonce = script[range].dropFirst(2).dropLast()
+        let screen = "Do you trust this folder?\n● Yes\n  No\n(Use Enter to select)"
+        return CommandResult(stdout: "\(screen)\n\n@@\(nonce)H\n\(screen)\n\n@@\(nonce)L\n", stderr: "", status: 0)
+    }
+}
+
 @MainActor
 final class TobanTests: XCTestCase {
     private func demoRow() async throws -> (Store, Row) {
@@ -32,6 +44,41 @@ final class TobanTests: XCTestCase {
         guard case .needsConfirm = result else { return XCTFail("確認せずに送った") }
     }
 
+    func testEnterIsNotSentWhenScreenChanged() async throws {
+        let (store, row) = try await demoRow()
+        let seen = try await store.screen(row)
+        let same = try await store.press("Enter", in: row, seen: seen)
+        guard case .sent = same else { return XCTFail("同じ画面なのに送らない") }
+        var old = seen
+        old.confirm = ""
+        old.status = "busy"
+        for key in ["Enter", "Space"] {
+            let result = try await store.press(key, in: row, seen: old)
+            guard case .changed = result else { return XCTFail("画面が変わったのに \(key) を送った") }
+        }
+        let arrow = try await store.press("Down", in: row, seen: old)
+        guard case .sent = arrow else { return XCTFail("矢印は確かめずに送る") }
+    }
+
+    /// 番号の無い確認画面は confirm が空なので、状態と表示で比べる
+    func testEnterWithoutNumbersComparesScreen() async throws {
+        let store = Store(runner: TrustRunner(), hosts: [DemoRunner.host])
+        let row = DemoRunner.row
+        let seen = try await store.screen(row)
+        XCTAssertEqual(seen.status, "waiting")
+        XCTAssertEqual(seen.confirm, "")
+        let same = try await store.press("Enter", in: row, seen: seen)
+        guard case .sent = same else { return XCTFail("同じ画面なのに送らない") }
+        var busy = seen
+        busy.status = "busy"
+        var other = seen
+        other.history = "別の画面"
+        for old in [busy, other] {
+            let result = try await store.press("Enter", in: row, seen: old)
+            guard case .changed = result else { return XCTFail("画面が変わったのに送った") }
+        }
+    }
+
     func testBadSessionNameIsRejected() {
         XCTAssertThrowsError(try SharedScripts.shared.keyScript("a'; rm -rf ~", key: "1"))
         XCTAssertThrowsError(try SharedScripts.shared.keyScript("ok", key: "C-c"))
@@ -45,6 +92,23 @@ final class TobanTests: XCTestCase {
         let row = try await store.start(form, on: DemoRunner.host)
         XCTAssertEqual(row.session.name, "toban-claude-\(form.id.prefix(6))")
         XCTAssertEqual(row.session.group, "booking")
+        XCTAssertTrue(store.groups.flatMap(\.rows).contains { $0.id == row.id })
+    }
+
+    func testEndRemovesRow() async throws {
+        let (store, row) = try await demoRow()
+        await store.end(row)
+        XCTAssertNil(store.endFailure)
+        XCTAssertEqual(store.ended?.rowID, row.id)
+        XCTAssertFalse(store.groups.flatMap(\.rows).contains { $0.id == row.id })
+    }
+
+    func testEndFailureKeepsRow() async throws {
+        let store = Store(runner: FailingEndRunner(), hosts: [DemoRunner.host])
+        await store.refresh()
+        let row = try XCTUnwrap(store.todo.first)
+        await store.end(row)
+        XCTAssertEqual(store.endFailure?.message, "だめでした")
         XCTAssertTrue(store.groups.flatMap(\.rows).contains { $0.id == row.id })
     }
 
@@ -123,5 +187,12 @@ final class TobanTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription, SSHFailure.hostKeyChanged.localizedDescription)
         }
         lap("確認鍵の違い")
+    }
+}
+
+private struct FailingEndRunner: Runner {
+    func run(_ script: String, on host: SSHHost) async throws -> CommandResult {
+        if script.contains("kill-session") { throw SSHFailure.command("だめでした") }
+        return try await DemoRunner().run(script, on: host)
     }
 }

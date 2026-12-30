@@ -74,6 +74,10 @@
     model: async () => '',
     deckOpen: async () => {}, deckLayout() {}, deckNav() {}, onDeckUrl() {}, onDeckError() {}, onAppKey() {}, focusApp() {},
     endRemote: async () => ({}),
+    // 別の端末へ移す（Codex と Gemini は移せない見本）
+    moveCheck: async (p) => (['codex', 'gemini'].includes(p.agent) ? { error: `${AGENTS[p.agent].name} は、まだ別の端末へ移せません（移せるのは Claude Code だけです）。` }
+      : { ok: true, moves: ['ここまでの会話', 'ブランチ issue-53', 'まだ push していないコミット 2件', 'コミットしていない変更 3件'], notes: ['Git が無視しているファイルは移りません: .env.local、node_modules/'] }),
+    moveRun: async () => ({ dir: 'C:\\Users\\me\\agent-work\\repos\\blog-worktrees\\toban-1a2b3c4d', sessionId: 'moved', repo: 'example/blog' }), onMoveStep() {},
     // 接続先の画面の履歴（docs は、さかのぼれる履歴が無いとき）
     history: async (_h, name) => (name === 'toban-gemini-0d1e2f' ? { full: true, lines: [] } : { full: false, lines: [`${b}Claude Code${r} ${d}（見本）${r}`, '',
       ...Array.from({ length: 40 }, (_, i) => [`${g}●${r} 手順 ${i + 1}: 対象の部品を直しました`, `  ${d}src/components/part-${i + 1}.tsx${r}`, `  ${c}✓${r} テスト ${i + 3} 件が通りました`, '']).flat(), '> '] }),
