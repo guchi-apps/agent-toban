@@ -10,6 +10,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 fs.mkdirSync(bin); fs.mkdirSync(proj);
 // 偽の claude: 引数を表示し、go で作業中→完了、ask で確認待ち
 fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/bash
+case "$1" in --version) echo "2.1.0 (Claude Code)"; exit;; auth) echo '{ "loggedIn": true }'; exit;; esac
 echo "ARGS:$*"; echo "Claude Code (テスト用)"
 SID=$(echo "$*" | grep -oE '[0-9a-f-]{36}' | head -n1)
 PLAN=${JSON.stringify(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p1', name: 'ExitPlanMode', input: { plan: '# テスト計画\n1. 画面を作る\n2. テストする' } }] } }))}
@@ -96,6 +97,10 @@ const deckServer = require('node:http').createServer((req, res) => { res.setHead
 const deckPort = () => deckServer.address().port;
 // 接続先（root）の会話ログの置き場。IssueDeck のセッションの作業フォルダから決まる
 const issueLog = path.join(rhome, '.claude', 'projects', path.join(tmp, 'issue-wt').replace(/[^A-Za-z0-9]/g, '-'));
+// 移す会話。動いている Claude Code の記録と会話ログは、接続先（このマシンの同じユーザー）のホームに置く
+const moveId = require('node:crypto').randomUUID(), moveName = `toban-e2e-move-${process.pid}`;
+const moveRecord = path.join(rhome, '.claude', 'sessions', `${moveName}.json`);
+const moveLog = path.join(rhome, '.claude', 'projects', path.join(tmp, 'move-src').replace(/[^A-Za-z0-9]/g, '-'));
 // 右の一覧で、左の i 番目のペインに当たる行（一覧はリポジトリごとに並ぶので、順番ではなくペインの id で引く）
 const row = async (page, i) => page.locator(`#session-list button[data-pane="${await page.locator('.pane').nth(i).getAttribute('data-id')}"]`);
 // 右の一覧で i 番目のペインを選んで前面に出し、その画面を撮る
@@ -637,11 +642,36 @@ const copyImage = (page) => page.evaluate(async () => {
     ({ app, page } = await open());
     await until('閉じている間に終わった画面は消える', async () => (await count()) === 5, 30000);
     assert.doesNotMatch(tm('ls'), new RegExp(`${madeName}|${auto}`)); console.log('ok 終わったエージェントは立ち上がり直さない');
+
+    // 別の端末へ移す: 接続先の会話と作業フォルダを、このPCで続きから開く。元は止まる
+    const url = `https://github.com/someone/${remoteName}.git`, bare = `${rhome}/apps/${remoteName}-origin.git`;
+    fs.writeFileSync(path.join(tmp, '.gitconfig'), `[url "${bare}"]\ninsteadOf = ${url}\n`);
+    const from = path.join(tmp, 'move-src'), base = path.join(tmp, 'agent-work', 'repos', remoteName);
+    git('clone', '-q', bare, from); git('-C', from, 'remote', 'set-url', 'origin', url); git('-C', from, 'checkout', '-q', '-b', 'topic');
+    fs.writeFileSync(path.join(from, 'README.md'), 'edited\n'); fs.writeFileSync(path.join(from, 'new.txt'), 'new\n');
+    fs.mkdirSync(moveLog, { recursive: true }); fs.writeFileSync(path.join(moveLog, `${moveId}.jsonl`), '{}\n');
+    tm('new-session', '-d', '-s', moveName, '-c', from, `${bin}/claude`);
+    fs.mkdirSync(path.dirname(moveRecord), { recursive: true });
+    fs.writeFileSync(moveRecord, JSON.stringify({ pid: Number(tm('list-panes', '-t', `=${moveName}:`, '-F', '#{pane_pid}')), sessionId: moveId, cwd: from, kind: 'interactive', status: 'idle', tmux: `${moveName}:@1.%1` }));
+    await refreshHosts(page);
+    await page.locator(`#session-list button[data-tmux="${moveName}"]`).click();
+    const mp = page.locator('.pane.focus');
+    await until('移すセッションを開く', async () => /ARGS/.test(await mp.locator('.xterm-rows').innerText()) && (await mp.getAttribute('data-s')) === 'idle');
+    await mp.locator('button.move').click();
+    await until('移るものが出る', async () => /ブランチ topic[\s\S]*コミットしていない変更 2件/.test(await page.locator('#move-info').innerText()));
+    await page.screenshot({ path: path.join(shots, '9-move.png') });
+    await page.click('#move-go');
+    await until('このPCで続きから開く', async () => (await mp.locator('.xterm-rows').innerText()).replace(/\s/g, '').includes(`ARGS:--resume${moveId}`), 30000);
+    assert.equal(await count(), 6); assert.ok(!tm('ls').includes(moveName)); console.log('ok 元のセッションは止まり、画面は置き換わる');
+    const moved = path.join(`${base}-worktrees`, fs.readdirSync(`${base}-worktrees`)[0]);
+    assert.equal(fs.readFileSync(path.join(moved, 'README.md'), 'utf8'), 'edited\n'); assert.match(git('-C', moved, 'status', '-sb'), /^## topic\n M README\.md\n\?\? new\.txt/);
+    assert.ok(fs.existsSync(path.join(tmp, '.claude', 'projects', moved.replace(/[^A-Za-z0-9]/g, '-'), `${moveId}.jsonl`))); console.log('ok 作業フォルダと会話が移る');
   } catch (e) { await page.screenshot({ path: path.join(shots, 'fail.png') }).catch(() => {}); console.error(e); process.exitCode = 1; }
   finally {
     await app.close().catch(() => {}); sshd.kill(); deckServer.close();
-    for (const s of tm('ls', '-F', '#{session_name}').trim().split('\n')) if (/^(sample-issue-24[5-9]|toban-custom-)/.test(s)) tm('kill-session', '-t', `=${s}`);
+    for (const s of tm('ls', '-F', '#{session_name}').trim().split('\n')) if (/^(sample-issue-24[5-9]|toban-custom-|toban-e2e-move-)/.test(s)) tm('kill-session', '-t', `=${s}`);
     fs.rmSync(issueLog, { recursive: true, force: true });
+    fs.rmSync(moveLog, { recursive: true, force: true }); fs.rmSync(moveRecord, { force: true });
     for (const f of pastedFiles()) if (!pastedBefore.has(f)) fs.rmSync(path.join(pasted, f), { force: true });
     for (const d of [`${rhome}/agent-work/${remoteName}`, ...['', '-origin.git', '-worktrees'].map((x) => `${rhome}/apps/${remoteName}${x}`)]) fs.rmSync(d, { recursive: true, force: true });
     for (const d of ['apps', 'agent-work']) try { fs.rmdirSync(path.join(rhome, d)); } catch { /* 元からあるか、中身がある */ }

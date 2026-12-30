@@ -10,6 +10,7 @@ const { historyScript, parseHistory, FIXED_BRANCHES, prArgs, parsePrRow, chooseP
 const { fileTarget } = require('./links');
 const { createUpdater } = require('./updater');
 const { appKey } = require('./reader');
+const { localPlace, sshPlace, check, move } = require('./move');
 
 // 旧名（Agent Toban）のころから使っているPCは、設定とログインの保存先をそのまま使う
 const oldData = path.join(app.getPath('appData'), 'Agent Toban');
@@ -170,6 +171,22 @@ ipcMain.handle('remote:end', (_e, host, name) => new Promise((resolve) => {
   child.stdin.on('error', () => {});
   child.stdin.end(script);
 }));
+
+// 動いている Claude Code を別の端末へ移す（手順は move.js）。to は接続先、このPCへなら null
+const placeAt = (host) => (host ? sshPlace(host, { ssh: sshPath() }) : localPlace({ workRoot: workRoot() }));
+const moveEnds = (pane, to) => {
+  const from = pane.place === 'ssh' ? pane.host : null;
+  if (from === (to || null)) throw new Error('移し先が、いまと同じ端末です。');
+  return [placeAt(from), placeAt(to)];
+};
+ipcMain.handle('move:check', (_e, pane, to) => check(...moveEnds(pane, to), pane));
+ipcMain.handle('move:run', (_e, id, pane, to) => {
+  const [src, dst] = moveEnds(pane, to);
+  return move(src, dst, pane, {
+    id: crypto.randomUUID().slice(0, 8), step: (text) => send('move:step', id, text),
+    stop: async () => { if (src.ssh) await src.end(pane.tmux); else ptys.get(id)?.proc.kill(); },
+  });
+});
 
 // 接続先の画面の履歴。{ full, lines } か { error } を返す
 ipcMain.handle('remote:history', (_e, host, name) => new Promise((resolve) => {

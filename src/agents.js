@@ -7,6 +7,7 @@
 //   models  選べるモデル [指定する値, 表示名]。older は「前の世代」、alias は前の版で覚えた名前の読み替え、listedOnly は一覧に無い名前を使わない
 //   efforts 選べるエフォート。effort はそれをコマンドの引数にする
 //   log     Claude Code の会話ログを残すか（確認待ちのカードに中身を出す）。configDir は、ログのある設定フォルダ（ホームからの位置）
+//   move    会話を作業フォルダごと別の端末へ移せるか（move.js）
 //   api     Claude Code を別の会社のモデルにつなぐ設定
 //   note    追加画面に出す注意。help はコマンドが見つからないときの案内（接続先で sh に渡すので ' と \ は使わない）
 (function (root) {
@@ -16,7 +17,7 @@
 
   const AGENTS = {
     claude: {
-      name: 'Claude Code', run: claude, resume: true, log: true,
+      name: 'Claude Code', run: claude, resume: true, log: true, move: true,
       // 表示と実際がずれないように世代まで指定する。新しい世代が出たらここに足す
       models: [['claude-fable-5-2', 'Fable 5.2'], ['claude-opus-5-6', 'Opus 5.6'], ['claude-sonnet-5-6', 'Sonnet 5.6'], ['claude-haiku-5-5', 'Haiku 5.5']],
       older: [['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5']],
