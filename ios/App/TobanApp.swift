@@ -5,6 +5,7 @@ struct TobanApp: App {
     @StateObject private var store: Store
     @State private var path: [Row] = []
     private let demoNew = ProcessInfo.processInfo.arguments.contains("-demoNew")
+    private let demoEnd = ProcessInfo.processInfo.arguments.contains("-demoEnd")
     @Environment(\.scenePhase) private var phase
 
     init() {
@@ -24,8 +25,9 @@ struct TobanApp: App {
         WindowGroup {
             NavigationStack(path: $path) {
                 SessionList(path: $path, startAdding: demoNew)
-                    .navigationDestination(for: Row.self) { SessionView(row: $0) }
+                    .navigationDestination(for: Row.self) { SessionView(row: $0, startEnding: demoEnd) }
             }
+            .endFailureAlert(store)
             .environmentObject(store)
             .preferredColorScheme(.dark)
             .tint(Color(red: 0.56, green: 0.65, blue: 1))

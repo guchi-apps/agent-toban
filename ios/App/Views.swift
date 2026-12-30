@@ -25,6 +25,7 @@ struct SessionList: View {
     @Environment(\.scenePhase) private var phase
     @State private var settings = false
     @State private var adding = false
+    @State private var endTarget: Row?
 
     var body: some View {
         List {
@@ -74,6 +75,7 @@ struct SessionList: View {
                 try? await Task.sleep(for: .seconds(10))
             }
         }
+        .confirmEnd($endTarget)
         .sheet(isPresented: $settings) { SettingsView() }
         .sheet(isPresented: $adding) {
             NewSessionView { row in
@@ -100,6 +102,12 @@ struct SessionList: View {
                 .foregroundStyle(.secondary)
             }
         }
+        // 確認の前に行が消えないよう、role は付けない
+        .swipeActions(edge: .trailing) {
+            Button("終了する") { endTarget = row }
+                .tint(.red)
+                .disabled(store.ending.contains(row.id))
+        }
     }
 }
 
@@ -107,8 +115,12 @@ struct SessionList: View {
 
 struct SessionView: View {
     let row: Row
+    /// 終了の確認を開いた状態で始める（画面の確認用）
+    var startEnding = false
 
     @EnvironmentObject private var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @State private var endTarget: Row?
     @Environment(\.scenePhase) private var phase
     @State private var screen: Screen?
     @State private var error: String?
@@ -142,9 +154,32 @@ struct SessionView: View {
         .navigationTitle(row.session.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Text(screen?.statusText ?? row.session.statusText)
-                .font(.caption)
-                .foregroundStyle(statusColor(screen?.status ?? row.session.status))
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(row.session.title).font(.headline).lineLimit(1)
+                    Text(store.ending.contains(row.id) ? "終了しています…" : screen?.statusText ?? row.session.statusText)
+                        .font(.caption)
+                        .foregroundStyle(statusColor(screen?.status ?? row.session.status))
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button(role: .destructive) { endTarget = row } label: {
+                        Label("終了する", systemImage: "xmark.circle")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .accessibilityLabel("その他の操作")
+                .disabled(store.ending.contains(row.id))
+            }
+        }
+        .confirmEnd($endTarget)
+        .onChange(of: store.ended) { _, ended in
+            if ended?.rowID == row.id { dismiss() }
+        }
+        .onAppear {
+            if startEnding { endTarget = row }
         }
         .task(id: phase == .active) {
             guard phase == .active else { return }
@@ -269,6 +304,50 @@ struct SessionView: View {
             if ask { confirmSend = true }
         }
     }
+}
+
+/* 終了する */
+
+/// 終了は取り消せないので、必ず確認する
+private struct ConfirmEnd: ViewModifier {
+    @Binding var target: Row?
+    @EnvironmentObject private var store: Store
+
+    func body(content: Content) -> some View {
+        content.alert(
+            "「\(target?.session.title ?? "")」を終了しますか？",
+            isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
+            presenting: target
+        ) { row in
+            Button("キャンセル", role: .cancel) {}
+            Button("終了する", role: .destructive) { Task { await store.end(row) } }
+        } message: { row in
+            Text(store.endMessage(row))
+        }
+    }
+}
+
+/// 画面を移ったあとでも失敗に気づけるように、一番外側に付ける
+private struct EndFailureAlert: ViewModifier {
+    @ObservedObject var store: Store
+
+    func body(content: Content) -> some View {
+        content.alert(
+            "「\(store.endFailure?.row.session.title ?? "")」を終了できませんでした",
+            isPresented: Binding(get: { store.endFailure != nil }, set: { if !$0 { store.endFailure = nil } }),
+            presenting: store.endFailure
+        ) { failure in
+            Button("閉じる", role: .cancel) {}
+            Button("もう一度試す") { Task { await store.end(failure.row) } }
+        } message: { failure in
+            Text(failure.message)
+        }
+    }
+}
+
+extension View {
+    func confirmEnd(_ target: Binding<Row?>) -> some View { modifier(ConfirmEnd(target: target)) }
+    func endFailureAlert(_ store: Store) -> some View { modifier(EndFailureAlert(store: store)) }
 }
 
 /* 設定 */
