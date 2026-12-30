@@ -125,10 +125,14 @@ sleep 0.3
 tmux -u send-keys -t ${t} Enter
 `;
   }
-  // key は 'Escape'、選択肢の番号、'y\r' か 'n\r'
+  // 画面のボタンからそのまま送るキー（tmux の名前）
+  const KEYS = ['Up', 'Down', 'Left', 'Right', 'Enter', 'Space', 'Tab'];
+  // key は 'Escape'、KEYS の1つ、選択肢の番号、'y\r' か 'n\r'
   function keyScript(name, key) {
     const t = target(name);
     if (key === 'Escape') return `${PREPARE(t)}\ntmux -u send-keys -t ${t} Escape\n`;
+    // 直後に画面を読み直すので、描き直されるのを少し待つ
+    if (KEYS.includes(key)) return `${PREPARE(t)}\ntmux -u send-keys -t ${t} ${key} || exit 1\nsleep 0.3\n`;
     const m = String(key).match(/^(\d{1,2}|[yn])(\r?)$/);
     if (!m) throw new Error('送れないキーです。');
     return `${PREPARE(t)}

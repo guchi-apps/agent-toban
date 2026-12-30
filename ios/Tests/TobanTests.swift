@@ -1,6 +1,18 @@
 import XCTest
 @testable import AgentToban
 
+/// 番号の無い確認画面だけを返す接続先
+private struct TrustRunner: Runner {
+    func run(_ script: String, on host: SSHHost) async throws -> CommandResult {
+        guard let range = script.range(of: #"@@[0-9A-F-]{36}H"#, options: .regularExpression) else {
+            return CommandResult(stdout: "", stderr: "", status: 0)
+        }
+        let nonce = script[range].dropFirst(2).dropLast()
+        let screen = "Do you trust this folder?\n● Yes\n  No\n(Use Enter to select)"
+        return CommandResult(stdout: "\(screen)\n\n@@\(nonce)H\n\(screen)\n\n@@\(nonce)L\n", stderr: "", status: 0)
+    }
+}
+
 @MainActor
 final class TobanTests: XCTestCase {
     private func demoRow() async throws -> (Store, Row) {
@@ -30,6 +42,41 @@ final class TobanTests: XCTestCase {
         let (store, row) = try await demoRow()
         let result = try await store.send("続けて", to: row)
         guard case .needsConfirm = result else { return XCTFail("確認せずに送った") }
+    }
+
+    func testEnterIsNotSentWhenScreenChanged() async throws {
+        let (store, row) = try await demoRow()
+        let seen = try await store.screen(row)
+        let same = try await store.press("Enter", in: row, seen: seen)
+        guard case .sent = same else { return XCTFail("同じ画面なのに送らない") }
+        var old = seen
+        old.confirm = ""
+        old.status = "busy"
+        for key in ["Enter", "Space"] {
+            let result = try await store.press(key, in: row, seen: old)
+            guard case .changed = result else { return XCTFail("画面が変わったのに \(key) を送った") }
+        }
+        let arrow = try await store.press("Down", in: row, seen: old)
+        guard case .sent = arrow else { return XCTFail("矢印は確かめずに送る") }
+    }
+
+    /// 番号の無い確認画面は confirm が空なので、状態と表示で比べる
+    func testEnterWithoutNumbersComparesScreen() async throws {
+        let store = Store(runner: TrustRunner(), hosts: [DemoRunner.host])
+        let row = DemoRunner.row
+        let seen = try await store.screen(row)
+        XCTAssertEqual(seen.status, "waiting")
+        XCTAssertEqual(seen.confirm, "")
+        let same = try await store.press("Enter", in: row, seen: seen)
+        guard case .sent = same else { return XCTFail("同じ画面なのに送らない") }
+        var busy = seen
+        busy.status = "busy"
+        var other = seen
+        other.history = "別の画面"
+        for old in [busy, other] {
+            let result = try await store.press("Enter", in: row, seen: old)
+            guard case .changed = result else { return XCTFail("画面が変わったのに送った") }
+        }
     }
 
     func testBadSessionNameIsRejected() {

@@ -593,6 +593,12 @@ test('iPhone版の入力は、名前とキーを検査して、文章の制御�
   assert.throws(() => mobile.textScript('a', ' \n'), /文章がありません/);
   assert.doesNotMatch(mobile.textScript('a', "it's\x1b[201~x"), /\x1b/);
 });
+test('iPhone版の操作ボタンは、決まった名前のキーだけを送る', () => {
+  for (const key of ['Up', 'Down', 'Left', 'Right', 'Enter', 'Space', 'Tab']) {
+    assert.ok(mobile.keyScript('a', key).includes(`send-keys -t '=a:' ${key} || exit 1\n`), key);
+  }
+  for (const key of ['up', 'C-m', 'Enter; ls', 'constructor']) assert.throws(() => mobile.keyScript('a', key), /送れないキー/, key);
+});
 test('iPhone版の終了は Windows 版と同じ手順を使い、始めた場所で確認の文章を変える', () => {
   const { endSessionScript } = require('../src/spec');
   assert.equal(mobile.endScript('blog-issue-5'), endSessionScript('blog-issue-5'));
