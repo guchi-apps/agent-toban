@@ -4,7 +4,7 @@
 (function (root) {
   const spec = require('../../src/spec');
   const { AGENTS } = require('../../src/agents');
-  const { classify, choices, confirmText, turnState, sessionRepo, modelLabel } = require('../../src/classify');
+  const { classify, choices, confirmText, turnState, sessionRepo, modelLabel, originOf } = require('../../src/classify');
 
   const STATUS = { waiting: '確認待ち', busy: '作業中', ask: '指示待ち', idle: '待機中', failed: '失敗' };
   const PATHS = 'PATH=$PATH:/opt/homebrew/bin:/usr/local/bin';
@@ -136,6 +136,15 @@ tmux -u send-keys -t ${t} -l ${sq(m[1])} || exit 1
 ${m[2] ? `tmux -u send-keys -t ${t} Enter\n` : ''}`;
   }
 
+  /* ---------- 終了する ---------- */
+  // 手順は Windows 版の「終了する」と同じ。確認の文章は、始めた場所で変える
+  const END_WARNING = {
+    deck: 'IssueDeck の作業が途中で止まるかもしれません。',
+    other: 'Pit の外で始めたものです。作業中の処理は中断されます。',
+  };
+  const endScript = (name) => spec.endSessionScript(name);
+  const endMessage = (session, host) => END_WARNING[originOf({ name: session.name })] || `${host}で動いているエージェントを止めます。作業中の処理は中断されます。`;
+
   /* ---------- 新しく始める ---------- */
   // 選べる種類。src/agents.js のうち、起動コマンドが決まっているもの
   const agentList = () => Object.entries(AGENTS).filter(([, a]) => a.run).map(([id, a]) => {
@@ -184,7 +193,7 @@ ${m[2] ? `tmux -u send-keys -t ${t} Enter\n` : ''}`;
     return spec.parseRepos(out).map((r) => r.name);
   }
 
-  const api = { listScript, parseList, screenScript, parseScreen, textScript, keyScript, sshError: spec.sshError, agentList, startPlan, repoScript, parseRepoList };
+  const api = { listScript, parseList, screenScript, parseScreen, textScript, keyScript, endScript, endMessage, sshError: spec.sshError, agentList, startPlan, repoScript, parseRepoList };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.toban = api;
 })(typeof window !== 'undefined' ? window : globalThis);

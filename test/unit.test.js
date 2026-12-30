@@ -593,6 +593,14 @@ test('iPhone版の入力は、名前とキーを検査して、文章の制御�
   assert.throws(() => mobile.textScript('a', ' \n'), /文章がありません/);
   assert.doesNotMatch(mobile.textScript('a', "it's\x1b[201~x"), /\x1b/);
 });
+test('iPhone版の終了は Windows 版と同じ手順を使い、始めた場所で確認の文章を変える', () => {
+  const { endSessionScript } = require('../src/spec');
+  assert.equal(mobile.endScript('blog-issue-5'), endSessionScript('blog-issue-5'));
+  assert.throws(() => mobile.endScript('a:b'), /使えない文字/);
+  assert.match(mobile.endMessage({ name: 'toban-claude-1a2b3c' }, 'サブPC'), /^サブPCで動いている/);
+  assert.match(mobile.endMessage({ name: 'blog-issue-5' }, 'サブPC'), /IssueDeck/);
+  assert.match(mobile.endMessage({ name: 'work' }, 'サブPC'), /Pit の外/);
+});
 test('iPhone版は、IssueDeck で答えたあとに一覧の古い印で確認待ちにし続けない', () => {
   const session = phoneSession({ waits: true, issue: { repo: 'example/blog', number: 5 } });
   const done = `${askUser(false)}\n${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1' }] } })}`;
