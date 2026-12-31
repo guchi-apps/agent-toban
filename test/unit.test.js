@@ -635,6 +635,9 @@ test('iPhone 版: 始められない入力は断る', () => {
 });
 
 // Windows 用の node-pty を、本体（WindowsPtyAgent）だけ偽物にして動かす
+// 自動修正のランナー（.github/workflows/claude-*.yml）は依存を入れないので、node-pty が無ければ飛ばす
+let noPty = false;
+try { require.resolve('node-pty/package.json'); } catch { noPty = 'node-pty が入っていない'; }
 function fakeWindowsPty(t) {
   const { EventEmitter } = require('node:events');
   const agentModule = require('node-pty/lib/windowsPtyAgent'), real = agentModule.WindowsPtyAgent;
@@ -647,7 +650,7 @@ function fakeWindowsPty(t) {
   return { proc, agent, output: () => agent.outSocket.emit('data', 'x') };
 }
 const tick = () => new Promise((r) => setImmediate(r));
-test('Windowsで最初の出力より先にプロセスが終わっても、サイズ変更で例外を出さない', async (t) => {
+test('Windowsで最初の出力より先にプロセスが終わっても、サイズ変更で例外を出さない', { skip: noPty }, async (t) => {
   const raw = fakeWindowsPty(t);
   raw.proc.resize(100, 30); raw.agent.exited = true;
   assert.throws(raw.output, /already exited/); // node-pty をそのまま使うと、出力の通知の中で投げる
@@ -660,7 +663,7 @@ test('Windowsで最初の出力より先にプロセスが終わっても、サ�
   resize(90, 20);
   assert.deepEqual(agent.sizes, []);
 });
-test('Windowsで最初の出力までに変わったサイズは、最後のものを反映する', async (t) => {
+test('Windowsで最初の出力までに変わったサイズは、最後のものを反映する', { skip: noPty }, async (t) => {
   const { proc, agent, output } = fakeWindowsPty(t);
   const resize = createResizer(proc, 'win32');
   resize(100, 30); resize(120, 40);
