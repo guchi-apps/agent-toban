@@ -32,7 +32,7 @@ on:
 
 jobs:
   pr-repair:
-    uses: guchi-apps/issue-deck/.github/workflows/reusable-claude-pr-repair.yml@workflows/v63
+    uses: guchi-apps/issue-deck/.github/workflows/reusable-claude-pr-repair.yml@workflows/v64
     with:
       # 素のJavaScript（Electron）。Nodeは要るが、単体テストは node --test のみで
       # node_modules を要さないため依存はインストールしない（electron・node-pty・
@@ -49,7 +49,7 @@ jobs:
       mode: ${{ inputs.mode }}
       # 上の uses: と同じタグを指定する。片方だけ上げると新しいワークフローで
       # 古いプロンプトが使われる。
-      prompts-ref: workflows/v63
+      prompts-ref: workflows/v64
     secrets: inherit
     permissions:
       contents: write
