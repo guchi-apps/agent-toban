@@ -3,6 +3,7 @@ const test = require('node:test'), assert = require('node:assert');
 const { execFileSync, spawnSync } = require('node:child_process');
 const { localEnv, parseRepos, REPO_LIST_SCRIPT, buildLaunch, sshError, parseSessions, localPrep, remotePrep, repoOf, originRepo, checkOrigin, pendingFromTranscript, transcriptScript, issueOf, LIST_SCRIPT, choosePr, prScript, parsePrs, endSessionScript, historyScript, parseHistory, issueTitleScript, limiter, remoteReadCommand, transcriptModel } = require('../src/spec');
 const { fileTarget, findPaths, imageType } = require('../src/links');
+const { createResizer } = require('../src/resize');
 const path = require('node:path'), fs = require('node:fs'), os = require('node:os');
 const { turnState, classify, choices, confirmText, agentTitle, modelLabel, sessionRepo, originOf } = require('../src/classify');
 const id = '11111111-2222-3333-4444-555555555555';
@@ -631,4 +632,40 @@ test('iPhone 版: 始められない入力は断る', () => {
   for (const bad of [{ name: '../x' }, { mode: 'repo', repo: 'blog' }, { mode: 'dir', dir: 'apps' }, { agent: 'shell' }, { agent: 'deepseek', mode: 'dir', dir: '~/' }, { model: 'a;b' }]) {
     assert.throws(() => mobile.startPlan(startForm(bad)), Error, JSON.stringify(bad));
   }
+});
+
+// Windows 用の node-pty を、本体（WindowsPtyAgent）だけ偽物にして動かす
+function fakeWindowsPty(t) {
+  const { EventEmitter } = require('node:events');
+  const agentModule = require('node-pty/lib/windowsPtyAgent'), real = agentModule.WindowsPtyAgent;
+  const agent = { outSocket: new EventEmitter(), sizes: [], exited: false, resize(c, r) { if (this.exited) throw new Error('Cannot resize a pty that has already exited'); this.sizes.push([c, r]); } };
+  agentModule.WindowsPtyAgent = function () { return agent; };
+  t.after(() => { agentModule.WindowsPtyAgent = real; });
+  const { WindowsTerminal } = require('node-pty/lib/windowsTerminal');
+  const proc = new WindowsTerminal('cmd.exe', [], { cols: 80, rows: 24, cwd: '.' });
+  agent.outSocket.emit('ready_datapipe');
+  return { proc, agent, output: () => agent.outSocket.emit('data', 'x') };
+}
+const tick = () => new Promise((r) => setImmediate(r));
+test('Windowsで最初の出力より先にプロセスが終わっても、サイズ変更で例外を出さない', async (t) => {
+  const raw = fakeWindowsPty(t);
+  raw.proc.resize(100, 30); raw.agent.exited = true;
+  assert.throws(raw.output, /already exited/); // node-pty をそのまま使うと、出力の通知の中で投げる
+
+  const { proc, agent, output } = fakeWindowsPty(t);
+  const resize = createResizer(proc, 'win32');
+  resize(100, 30); agent.exited = true;
+  assert.doesNotThrow(output);
+  await tick();
+  resize(90, 20);
+  assert.deepEqual(agent.sizes, []);
+});
+test('Windowsで最初の出力までに変わったサイズは、最後のものを反映する', async (t) => {
+  const { proc, agent, output } = fakeWindowsPty(t);
+  const resize = createResizer(proc, 'win32');
+  resize(100, 30); resize(120, 40);
+  output(); await tick();
+  assert.deepEqual(agent.sizes, [[120, 40]]);
+  resize(90, 20); output(); await tick();
+  assert.deepEqual(agent.sizes, [[120, 40], [90, 20]]);
 });

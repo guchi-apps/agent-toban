@@ -36,9 +36,15 @@ jobs:
   review-fix:
     uses: guchi-apps/issue-deck/.github/workflows/reusable-claude-review-fix.yml@workflows/v64
     with:
+      # 素のJavaScript（Electron）。Nodeは要るが、単体テストは node --test のみで
+      # node_modules を要さないため依存はインストールしない（electron・node-pty・
+      # playwright の重い導入やネイティブビルドを避ける）。
       runtime-setup: node
       package-manager: npm
       node-version: "24"
+      install-dependencies: false
+      # プロンプトの「- 修正後、」に続けてそのまま埋め込まれるため、文末まで含めて1行で書く。
+      verify-commands: "`npm test`（`node --test` による単体テスト）を実行し、問題がないことを確認する。確認ページの画像生成（`npm run shot`）やアプリの通しテスト（`npm run test:app`）は xvfb・tmux・sshd が要るためこのランナーでは動かせないので、実行したとは書かない。"
       # 再利用ワークフロー内のinputsコンテキストはworkflow_callのinputsを指すため、
       # 本ワークフローのworkflow_dispatch入力はここで明示的に渡す。
       issue-number: ${{ inputs.issue_number }}

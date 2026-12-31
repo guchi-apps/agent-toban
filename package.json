@@ -1,7 +1,7 @@
 {
   "name": "agent-toban",
   "productName": "Agent Pit",
-  "version": "0.13.2",
+  "version": "0.13.3",
   "private": true,
   "description": "複数の AI エージェントを並べて動かす Windows デスクトップアプリ",
   "main": "src/main.js",
