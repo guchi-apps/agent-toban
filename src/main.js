@@ -10,6 +10,7 @@ const { historyScript, parseHistory, FIXED_BRANCHES, prArgs, parsePrRow, chooseP
 const { fileTarget } = require('./links');
 const { createUpdater } = require('./updater');
 const { appKey } = require('./reader');
+const { createResizer } = require('./resize');
 const { localPlace, sshPlace, check, move } = require('./move');
 
 // 旧名（Agent Toban）のころから使っているPCは、設定とログインの保存先をそのまま使う
@@ -22,7 +23,7 @@ Menu.setApplicationMenu(null);
 
 const storeFile = () => path.join(app.getPath('userData'), 'settings.json');
 const legacyFile = () => path.join(app.getPath('appData'), 'Agent Deck', 'deck.json'); // 旧名のころの設定
-const ptys = new Map(); // id -> { proc, local }
+const ptys = new Map(); // id -> { proc, local, resize }
 const preparing = new Map(); // 作業フォルダを準備中のペイン -> 準備中に閉じられたか
 const workRoot = () => path.join(os.homedir(), 'agent-work'); // 新しく作るフォルダ・リポジトリの置き場
 let win = null;
@@ -134,14 +135,14 @@ ipcMain.handle('pty:start', async (_e, id, pane, { cols, rows, resume }) => {
     name: 'xterm-256color', cols, rows, cwd,
     env,
   });
-  ptys.set(id, { proc, local });
+  ptys.set(id, { proc, local, resize: createResizer(proc) });
   proc.onData((d) => send('pty:data', id, d));
   proc.onExit(({ exitCode }) => {
     if (ptys.get(id)?.proc === proc) { ptys.delete(id); send('pty:exit', id, exitCode); }
   });
 });
 ipcMain.on('pty:write', (_e, id, d) => ptys.get(id)?.proc.write(d));
-ipcMain.on('pty:resize', (_e, id, c, r) => { try { ptys.get(id)?.proc.resize(c, r); } catch { /* 終了直後の競合 */ } });
+ipcMain.on('pty:resize', (_e, id, c, r) => ptys.get(id)?.resize(c, r));
 ipcMain.handle('pty:kill', (_e, id) => {
   if (preparing.has(id)) preparing.set(id, true);
   const p = ptys.get(id);
