@@ -30,6 +30,7 @@
 | `src/spec.js` | 起動コマンドの組み立て（引用符・入力の検査）。純粋関数 |
 | `src/move.js` | 動いている Claude Code を別の端末へ移す手順（会話・Git の作業状態）。このPCと接続先の違いは「場所」に閉じ込める |
 | `src/classify.js` | 画面の文字から「確認待ち / 作業中」を推定 |
+| `src/resize.js` | 端末のサイズ変更（Windows の node-pty が遅れて投げる例外を避ける） |
 | `src/updater.js` | 自動更新 |
 | `installer/installer.nsh` | zip で配っていた旧版の片付け |
 
