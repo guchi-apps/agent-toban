@@ -123,25 +123,39 @@ final class Store: ObservableObject {
 
     /* 外から開く */
 
-    /// 指定のエージェントを探して、開く行を返す。指定の接続先を先に読み、そこに無ければ残りも読む
+    /// 指定のエージェントを探して、開く行を返す。指定の接続先を先に読み、そこに無ければ残りも読む。
+    /// 指定の接続先を読めなかったときは、別の接続先の同じ名前を開かずに止める
     func open(_ link: SessionLink) async -> Row? {
         linkToken += 1
         let token = linkToken
         linkRequests += 1
         linkState = .searching(name: link.name)
         func find(in targets: [SSHHost]) -> Row? {
-            rows.first { row in row.session.name == link.name && targets.contains { $0.id == row.host.id } }
+            // 読めなかった接続先に残っている前の一覧は使わない
+            rows.first { row in
+                row.session.name == link.name && lists[row.host.id]?.error == nil && targets.contains { $0.id == row.host.id }
+            }
         }
         let preferred = hosts.filter(link.matches)
         await refresh(preferred)
         var found = find(in: preferred)
-        if found == nil {
+        let failed = preferred.filter { lists[$0.id]?.error != nil }
+        if found == nil && failed.isEmpty {
             await refresh(hosts.filter { !link.matches($0) })
             found = find(in: hosts)
         }
         guard token == linkToken else { return nil }
-        linkState = found == nil ? .notFound(name: link.name, reason: notFoundReason) : nil
+        if found == nil {
+            linkState = .notFound(name: link.name, reason: failed.isEmpty ? notFoundReason : failedReason(failed))
+        } else {
+            linkState = nil
+        }
         return found
+    }
+
+    /// 指定の接続先を読めなかった理由
+    private func failedReason(_ failed: [SSHHost]) -> String {
+        failed.map { "指定の接続先「\($0.name)」を確かめられませんでした。\(lists[$0.id]?.error ?? "")" }.joined(separator: "\n")
     }
 
     func dismissLink() {

@@ -3,7 +3,8 @@ import Foundation
 /// 外（IssueDeck）から開くエージェントの指定。`agentpit://session?name=<名前>&host=<ホスト名>`
 struct SessionLink: Equatable {
     var name: String
-    /// 呼び名が両アプリで違うことがあるので、同じ名前が複数あるときの優先にだけ使う
+    /// 呼び名が両アプリで違うことがあるので、一致する接続先が無ければ使わない。
+    /// 一致すれば先に探し、そこを読めなかったときは他の接続先を開かない
     var host: String?
 
     init(name: String, host: String? = nil) {
