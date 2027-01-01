@@ -179,6 +179,58 @@ final class TobanTests: XCTestCase {
         XCTAssertEqual(row?.host.id, second.id)
     }
 
+    /// 指定に複数の接続先が当たるとき、1つでも読めないか、どれか決められなければ開かない
+    func testSessionLinkStopsWhenSeveralHostsMatch() async {
+        let first = SSHHost(name: "サブPC", target: "me@subpc")
+        let second = SSHHost(name: "予備", target: "me@subpc.example.test")
+        let runner = DownRunner()
+        let store = Store(runner: runner, hosts: [first, second])
+        for down in [[second.address], [first.address], []] {
+            runner.down = Set(down)
+            let row = await store.open(SessionLink(name: "blog-issue-56", host: "subpc"))
+            XCTAssertNil(row, "\(down)")
+            guard case .notFound = store.linkState else { return XCTFail("止めたことが出ない: \(down)") }
+        }
+    }
+
+    /// 探索より先に始めた定期更新が後から成功しても、探索の失敗は消えない
+    func testSessionLinkIgnoresOlderRefresh() async {
+        let host = SSHHost(name: "予備", target: "me@spare.example.test")
+        let runner = HeldRunner()
+        let store = Store(runner: runner, hosts: [host])
+        await store.refresh()
+        runner.holding = true
+        let periodic = Task { await store.refresh() }
+        await runner.wait(1)
+        let search = Task { await store.open(SessionLink(name: "blog-issue-56", host: "spare")) }
+        await runner.wait(2)
+        runner.resume(1, fail: true)
+        let row = await search.value
+        runner.resume(0, fail: false)
+        await periodic.value
+        XCTAssertNil(row)
+        XCTAssertNotNil(store.lists[host.id]?.error)
+    }
+
+    /// 読んでいる間に別のエージェントを終了しても、読み直した失敗が伝わる
+    func testSessionLinkKeepsFailureWhileEnding() async {
+        let other = SSHHost(name: "サブPC", target: "me@subpc")
+        let named = SSHHost(name: "予備", target: "me@spare.example.test")
+        let runner = HeldRunner()
+        let store = Store(runner: runner, hosts: [other, named])
+        runner.holding = true
+        let search = Task { await store.open(SessionLink(name: "blog-issue-56", host: "spare")) }
+        await runner.wait(1)
+        await store.end(Row(host: named, session: DemoRunner.row.session))
+        runner.resume(0, fail: true)
+        await runner.wait(2)
+        runner.resume(1, fail: true)
+        let row = await search.value
+        XCTAssertNil(row)
+        guard case .notFound(_, let reason) = store.linkState else { return XCTFail("失敗が出ない") }
+        XCTAssertTrue(reason.contains("予備") && reason.contains("だめでした"), reason)
+    }
+
     func testSessionLinkNotFound() async throws {
         let store = Store(runner: DemoRunner(), hosts: [DemoRunner.host])
         let row = await store.open(SessionLink(name: "none"))
@@ -269,6 +321,30 @@ private final class DownRunner: Runner, @unchecked Sendable {
     func run(_ script: String, on host: SSHHost) async throws -> CommandResult {
         if down.contains(host.address) { throw SSHFailure.command("だめでした") }
         return try await DemoRunner().run(script, on: host)
+    }
+}
+
+/// holding の間の読み込みを止めておき、試験が決めた順に返す（終了の手順は止めない）
+@MainActor
+private final class HeldRunner: Runner {
+    var holding = false
+    private var held: [CheckedContinuation<Bool, Never>] = []
+
+    func run(_ script: String, on host: SSHHost) async throws -> CommandResult {
+        if holding, !script.contains("kill-session") {
+            let fail = await withCheckedContinuation { held.append($0) }
+            if fail { throw SSHFailure.command("だめでした") }
+        }
+        return try await DemoRunner().run(script, on: host)
+    }
+
+    /// 止めた読み込みが count 件になるまで待つ
+    func wait(_ count: Int) async {
+        while held.count < count { await Task.yield() }
+    }
+
+    func resume(_ index: Int, fail: Bool) {
+        held[index].resume(returning: fail)
     }
 }
 
