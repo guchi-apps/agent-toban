@@ -85,6 +85,10 @@ jobs:
           xcrun simctl launch "$UDID" com.gucchii.agenttoban -demo -demoNew
           sleep 10
           xcrun simctl io "$UDID" screenshot shots/ios-new.png
+          xcrun simctl terminate "$UDID" com.gucchii.agenttoban
+          xcrun simctl launch "$UDID" com.gucchii.agenttoban -demo -demoMissing
+          sleep 10
+          xcrun simctl io "$UDID" screenshot shots/ios-missing.png
       - uses: actions/upload-artifact@v4
         with:
           name: ios-screenshots

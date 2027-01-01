@@ -118,6 +118,49 @@ final class TobanTests: XCTestCase {
         XCTAssertEqual(repos, ["example/booking", "example/blog"])
     }
 
+    func testSessionLinkIsParsed() throws {
+        func link(_ text: String) -> SessionLink? { URL(string: text).flatMap(SessionLink.init) }
+        XCTAssertEqual(link("agentpit://session?name=blog-issue-56&host=subpc"), SessionLink(name: "blog-issue-56", host: "subpc"))
+        XCTAssertEqual(link("agentpit://session?name=blog-issue-56&host="), SessionLink(name: "blog-issue-56"))
+        XCTAssertNil(link("agentpit://session?host=subpc"))
+        XCTAssertNil(link("agentpit://other?name=a"))
+        XCTAssertNil(link("https://session?name=a"))
+        // 登録した URL の形が、ビルドしたアプリに入っている
+        let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]]
+        XCTAssertEqual(types?.first?["CFBundleURLSchemes"] as? [String], ["agentpit"])
+    }
+
+    func testSessionLinkOpensRow() async throws {
+        // 起動していなかったとき（一覧を読んでいない）でも見つける。ホスト名が違っても開く
+        let store = Store(runner: DemoRunner(), hosts: [DemoRunner.host])
+        let row = await store.open(SessionLink(name: "blog-issue-56", host: "other"))
+        XCTAssertEqual(row?.session.name, "blog-issue-56")
+        XCTAssertNil(store.linkState)
+    }
+
+    func testSessionLinkPrefersNamedHost() async throws {
+        let first = SSHHost(name: "サブPC", target: "me@subpc")
+        let second = SSHHost(name: "予備", target: "me@spare.example.test")
+        let store = Store(runner: DemoRunner(), hosts: [first, second])
+        for name in ["spare", "予備", "SPARE.example.test"] {
+            let row = await store.open(SessionLink(name: "blog-issue-56", host: name))
+            XCTAssertEqual(row?.host.id, second.id, name)
+        }
+        let row = await store.open(SessionLink(name: "blog-issue-56"))
+        XCTAssertEqual(row?.host.id, first.id)
+        XCTAssertFalse(SessionLink(name: "a", host: "100.64.0.2").matches(SSHHost(name: "a", target: "me@100.64.0.1")))
+    }
+
+    func testSessionLinkNotFound() async throws {
+        let store = Store(runner: DemoRunner(), hosts: [DemoRunner.host])
+        let row = await store.open(SessionLink(name: "none"))
+        XCTAssertNil(row)
+        guard case .notFound(let name, _) = store.linkState else { return XCTFail("見つからないことが出ない") }
+        XCTAssertEqual(name, "none")
+        store.dismissLink()
+        XCTAssertNil(store.linkState)
+    }
+
     func testHostTarget() {
         XCTAssertTrue(SSHHost.isValid(target: "me@100.64.0.1"))
         XCTAssertFalse(SSHHost.isValid(target: "subpc"))

@@ -43,6 +43,12 @@ final class Store: ObservableObject {
     @Published private(set) var ending: Set<String> = []
     @Published private(set) var ended: Ended?
     @Published var endFailure: EndFailure?
+    /// 外から指定されて開く途中の状態
+    @Published private(set) var linkState: LinkState?
+    /// 指定を受けた回数。開いている入力画面を閉じるのに使う
+    @Published private(set) var linkRequests = 0
+    /// 後から来た指定や人の操作があれば、前の探索の結果は使わない
+    private var linkToken = 0
     /// 接続先ごとの終了した回数。終了の前に始めた一覧の読み込みは、結果を捨てる
     private var endCount: [UUID: Int] = [:]
 
@@ -86,8 +92,12 @@ final class Store: ObservableObject {
     /* 一覧 */
 
     func refresh() async {
+        await refresh(hosts)
+    }
+
+    private func refresh(_ targets: [SSHHost]) async {
         await withTaskGroup(of: Void.self) { group in
-            for host in hosts {
+            for host in targets {
                 group.addTask { await self.refresh(host) }
             }
         }
@@ -109,6 +119,43 @@ final class Store: ObservableObject {
         // 読んでいる間に終了した分が、一覧に戻らないようにする
         guard endCount[host.id] == before else { return }
         if hosts.contains(where: { $0.id == host.id }) { lists[host.id] = list }
+    }
+
+    /* 外から開く */
+
+    /// 指定のエージェントを探して、開く行を返す。指定の接続先を先に読み、そこに無ければ残りも読む
+    func open(_ link: SessionLink) async -> Row? {
+        linkToken += 1
+        let token = linkToken
+        linkRequests += 1
+        linkState = .searching(name: link.name)
+        func find(in targets: [SSHHost]) -> Row? {
+            rows.first { row in row.session.name == link.name && targets.contains { $0.id == row.host.id } }
+        }
+        let preferred = hosts.filter(link.matches)
+        await refresh(preferred)
+        var found = find(in: preferred)
+        if found == nil {
+            await refresh(hosts.filter { !link.matches($0) })
+            found = find(in: hosts)
+        }
+        guard token == linkToken else { return nil }
+        linkState = found == nil ? .notFound(name: link.name, reason: notFoundReason) : nil
+        return found
+    }
+
+    func dismissLink() {
+        linkToken += 1
+        linkState = nil
+    }
+
+    private var notFoundReason: String {
+        if hosts.isEmpty { return "接続先がまだ登録されていません。接続先を追加してから、もう一度開いてください。" }
+        let failed = hosts.filter { lists[$0.id]?.error != nil }.map(\.name)
+        if !failed.isEmpty {
+            return "「\(failed.joined(separator: "」「"))」につながらず、確かめられませんでした。Tailscale がつながっているかを確認して、もう一度開いてください。"
+        }
+        return "終了したか、動いている接続先がこのアプリに登録されていません。"
     }
 
     /* 新しく始める */

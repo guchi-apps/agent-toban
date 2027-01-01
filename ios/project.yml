@@ -57,6 +57,10 @@ targets:
         CFBundleDisplayName: Agent Pit
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # IssueDeck から特定のエージェントを開く（agentpit://session）
+        CFBundleURLTypes:
+          - CFBundleURLName: com.gucchii.agenttoban
+            CFBundleURLSchemes: [agentpit]
         UILaunchScreen: {}
         # 暗号は SSH の通信だけで、OS の CryptoKit を使う（免除対象）。暗号の使い方を変えたら見直す
         ITSAppUsesNonExemptEncryption: false
