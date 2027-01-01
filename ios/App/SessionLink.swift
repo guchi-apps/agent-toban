@@ -4,7 +4,7 @@ import Foundation
 struct SessionLink: Equatable {
     var name: String
     /// 呼び名が両アプリで違うことがあるので、一致する接続先が無ければ使わない。
-    /// 一致すれば先に探し、そこを読めなかったときは他の接続先を開かない
+    /// 一致すれば先に探し、そこを読めなかったときや、一致した複数の接続先に同じ名前があるときは開かない
     var host: String?
 
     init(name: String, host: String? = nil) {
