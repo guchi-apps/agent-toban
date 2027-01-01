@@ -151,6 +151,34 @@ final class TobanTests: XCTestCase {
         XCTAssertFalse(SessionLink(name: "a", host: "100.64.0.2").matches(SSHHost(name: "a", target: "me@100.64.0.1")))
     }
 
+    /// 同じ名前が両方にあっても、指定の接続先を読めなければ別の接続先を開かない
+    func testSessionLinkStopsWhenNamedHostFails() async throws {
+        let first = SSHHost(name: "サブPC", target: "me@subpc")
+        let second = SSHHost(name: "予備", target: "me@spare.example.test")
+        let runner = DownRunner()
+        let store = Store(runner: runner, hosts: [first, second])
+        let link = SessionLink(name: "blog-issue-56", host: "spare")
+        func assertStopped(_ message: String) async {
+            let row = await store.open(link)
+            XCTAssertNil(row, message)
+            guard case .notFound(_, let reason) = store.linkState else { return XCTFail("失敗が出ない: \(message)") }
+            XCTAssertTrue(reason.contains("予備") && reason.contains("だめでした"), reason)
+        }
+
+        runner.down = [second.address]
+        await assertStopped("前の一覧が無い")
+
+        runner.down = []
+        await store.refresh()
+        runner.down = [second.address]
+        await assertStopped("前の一覧がある")
+
+        // 指定が無ければ、読めなかった接続先の前の一覧を飛ばす
+        runner.down = [first.address]
+        let row = await store.open(SessionLink(name: "blog-issue-56"))
+        XCTAssertEqual(row?.host.id, second.id)
+    }
+
     func testSessionLinkNotFound() async throws {
         let store = Store(runner: DemoRunner(), hosts: [DemoRunner.host])
         let row = await store.open(SessionLink(name: "none"))
@@ -231,6 +259,16 @@ final class TobanTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription, SSHFailure.hostKeyChanged.localizedDescription)
         }
         lap("確認鍵の違い")
+    }
+}
+
+/// down に入れた接続先だけ失敗する
+private final class DownRunner: Runner, @unchecked Sendable {
+    var down: Set<String> = []
+
+    func run(_ script: String, on host: SSHHost) async throws -> CommandResult {
+        if down.contains(host.address) { throw SSHFailure.command("だめでした") }
+        return try await DemoRunner().run(script, on: host)
     }
 }
 
