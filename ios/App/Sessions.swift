@@ -49,8 +49,11 @@ final class Store: ObservableObject {
     @Published private(set) var linkRequests = 0
     /// 後から来た指定や人の操作があれば、前の探索の結果は使わない
     private var linkToken = 0
-    /// 接続先ごとの終了した回数。終了の前に始めた一覧の読み込みは、結果を捨てる
-    private var endCount: [UUID: Int] = [:]
+    /// 接続先ごとの始めた・終了した回数。その前に始めた一覧の読み込みは、読み直す
+    private var changeCount: [UUID: Int] = [:]
+    /// 接続先ごとの、読み込みを始めた回数と、一覧に反映した読み込みの番号
+    private var readCount: [UUID: Int] = [:]
+    private var appliedRead: [UUID: Int] = [:]
 
     private let runner: Runner
     private let persist: Bool
@@ -95,53 +98,102 @@ final class Store: ObservableObject {
         await refresh(hosts)
     }
 
-    private func refresh(_ targets: [SSHHost]) async {
-        await withTaskGroup(of: Void.self) { group in
+    /// 接続先ごとの、今回の読み込みの結果を返す。一覧に反映されたかどうかは問わない
+    @discardableResult
+    private func refresh(_ targets: [SSHHost]) async -> [UUID: Result<[Session], Error>] {
+        await withTaskGroup(of: (UUID, Result<[Session], Error>).self) { group in
             for host in targets {
-                group.addTask { await self.refresh(host) }
+                group.addTask { (host.id, await self.refresh(host)) }
             }
+            var results: [UUID: Result<[Session], Error>] = [:]
+            for await (id, result) in group { results[id] = result }
+            return results
         }
     }
 
-    private func refresh(_ host: SSHHost) async {
-        var list = lists[host.id] ?? HostSessions(host: host)
-        let before = endCount[host.id]
-        do {
-            let output = try await runner.run(try SharedScripts.shared.listScript(), on: host)
-            list.sessions = try SharedScripts.shared.parseList(output.stdout).sorted { $0.name < $1.name }
-            list.error = nil
-        } catch is CancellationError {
-            return
-        } catch {
-            list.error = error.localizedDescription
+    private func refresh(_ host: SSHHost) async -> Result<[Session], Error> {
+        while true {
+            let number = readCount[host.id, default: 0] + 1
+            readCount[host.id] = number
+            let before = changeCount[host.id]
+            let result: Result<[Session], Error>
+            do {
+                let output = try await runner.run(try SharedScripts.shared.listScript(), on: host)
+                result = .success(try SharedScripts.shared.parseList(output.stdout).sorted { $0.name < $1.name })
+            } catch is CancellationError {
+                return .failure(CancellationError())
+            } catch {
+                result = .failure(error)
+            }
+            // 読んでいる間に始めた・終了した分が食い違わないように、読み直す
+            guard changeCount[host.id] == before else { continue }
+            // 後から始めた読み込みが先に反映されていたら、古い結果で上書きしない
+            guard number > appliedRead[host.id, default: 0], hosts.contains(where: { $0.id == host.id }) else { return result }
+            appliedRead[host.id] = number
+            var list = lists[host.id] ?? HostSessions(host: host)
+            switch result {
+            case .success(let sessions):
+                list.sessions = sessions
+                list.error = nil
+            case .failure(let error):
+                list.error = error.localizedDescription
+            }
+            list.loaded = true
+            lists[host.id] = list
+            return result
         }
-        list.loaded = true
-        // 読んでいる間に終了した分が、一覧に戻らないようにする
-        guard endCount[host.id] == before else { return }
-        if hosts.contains(where: { $0.id == host.id }) { lists[host.id] = list }
     }
 
     /* 外から開く */
 
-    /// 指定のエージェントを探して、開く行を返す。指定の接続先を先に読み、そこに無ければ残りも読む
+    /// 指定のエージェントを探して、開く行を返す。指定の接続先を先に読み、そこに無ければ残りも読む。
+    /// 指定の接続先を読めなかったときや、指定に当たる複数の接続先に同じ名前があるときは、開かずに止める
     func open(_ link: SessionLink) async -> Row? {
         linkToken += 1
         let token = linkToken
         linkRequests += 1
         linkState = .searching(name: link.name)
-        func find(in targets: [SSHHost]) -> Row? {
-            rows.first { row in row.session.name == link.name && targets.contains { $0.id == row.host.id } }
+        // 共有の一覧は定期更新も書き換えるので、この探索で読んだ結果で判定する
+        var results: [UUID: Result<[Session], Error>] = [:]
+        func find(in targets: [SSHHost]) -> [Row] {
+            targets.compactMap { host in
+                guard case .success(let sessions)? = results[host.id],
+                      let session = sessions.first(where: { $0.name == link.name }),
+                      // 読んだ後に終了した行や、削除した接続先は開かない
+                      lists[host.id]?.sessions.contains(where: { $0.name == link.name }) == true else { return nil }
+                return Row(host: host, session: session)
+            }
+        }
+        func error(_ host: SSHHost) -> String? {
+            guard case .failure(let error)? = results[host.id] else { return nil }
+            return error.localizedDescription
         }
         let preferred = hosts.filter(link.matches)
-        await refresh(preferred)
-        var found = find(in: preferred)
-        if found == nil {
-            await refresh(hosts.filter { !link.matches($0) })
-            found = find(in: hosts)
+        results = await refresh(preferred)
+        var matched = find(in: preferred)
+        let failed = preferred.filter { error($0) != nil }
+        if matched.isEmpty && failed.isEmpty {
+            let others = await refresh(hosts.filter { !link.matches($0) })
+            results.merge(others) { $1 }
+            matched = find(in: hosts)
         }
         guard token == linkToken else { return nil }
-        linkState = found == nil ? .notFound(name: link.name, reason: notFoundReason) : nil
-        return found
+        let ambiguous = find(in: preferred).count > 1
+        if failed.isEmpty, !ambiguous, let found = matched.first {
+            linkState = nil
+            return found
+        }
+        let reason: String
+        if !failed.isEmpty {
+            reason = failed.map { "指定の接続先「\($0.name)」を確かめられませんでした。\(error($0) ?? "")" }.joined(separator: "\n")
+        } else if ambiguous {
+            let names = matched.map(\.host.name).joined(separator: "」「")
+            reason = "指定に当たる接続先「\(names)」に同じ名前があり、どれを開くか決められません。一覧から選んでください。"
+        } else {
+            reason = notFoundReason(unreachable: hosts.filter { error($0) != nil }.map(\.name))
+        }
+        linkState = .notFound(name: link.name, reason: reason)
+        return nil
     }
 
     func dismissLink() {
@@ -149,9 +201,8 @@ final class Store: ObservableObject {
         linkState = nil
     }
 
-    private var notFoundReason: String {
+    private func notFoundReason(unreachable failed: [String]) -> String {
         if hosts.isEmpty { return "接続先がまだ登録されていません。接続先を追加してから、もう一度開いてください。" }
-        let failed = hosts.filter { lists[$0.id]?.error != nil }.map(\.name)
         if !failed.isEmpty {
             return "「\(failed.joined(separator: "」「"))」につながらず、確かめられませんでした。Tailscale がつながっているかを確認して、もう一度開いてください。"
         }
@@ -169,7 +220,8 @@ final class Store: ObservableObject {
     func start(_ form: StartForm, on host: SSHHost) async throws -> Row {
         let plan = try SharedScripts.shared.startPlan(form)
         _ = try await runner.run(plan.script, on: host)
-        // 次の更新を待たずに一覧へ出す
+        // 次の更新を待たずに一覧へ出す。起こす前に始めた読み込みで消えないようにする
+        changeCount[host.id, default: 0] += 1
         var list = lists[host.id] ?? HostSessions(host: host)
         if !list.sessions.contains(where: { $0.name == plan.session.name }) { list.sessions.append(plan.session) }
         lists[host.id] = list
@@ -188,7 +240,7 @@ final class Store: ObservableObject {
         defer { ending.remove(row.id) }
         do {
             _ = try await runner.run(try SharedScripts.shared.endScript(row.session.name), on: row.host)
-            endCount[row.host.id, default: 0] += 1
+            changeCount[row.host.id, default: 0] += 1
             lists[row.host.id]?.sessions.removeAll { $0.name == row.session.name }
             ended = Ended(rowID: row.id)
         } catch {
