@@ -29,6 +29,7 @@ struct SessionList: View {
 
     var body: some View {
         List {
+            linkStatus
             if store.hosts.isEmpty {
                 Section {
                     Text("接続先を追加すると、そこで動いているエージェントがここに出ます。")
@@ -85,6 +86,39 @@ struct SessionList: View {
         }
         .onAppear {
             if startAdding && path.isEmpty { adding = true }
+        }
+        // 外から指定されたら、開いている入力画面や確認は閉じる
+        .onChange(of: store.linkRequests) { _, _ in
+            settings = false
+            adding = false
+            endTarget = nil
+        }
+        // 探している間に人が別の操作を始めたら、勝手に画面を移さない
+        .onChange(of: settings || adding) { _, open in
+            if open { store.dismissLink() }
+        }
+    }
+
+    @ViewBuilder
+    private var linkStatus: some View {
+        switch store.linkState {
+        case .searching(let name):
+            Section {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("「\(name)」を探しています…")
+                }
+            }
+        case .notFound(let name, let reason):
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("「\(name)」が見つかりませんでした")
+                    Text(reason).font(.caption).foregroundStyle(.secondary)
+                }
+                Button("閉じる") { store.dismissLink() }
+            }
+        case nil:
+            EmptyView()
         }
     }
 

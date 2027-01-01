@@ -6,6 +6,7 @@ struct TobanApp: App {
     @State private var path: [Row] = []
     private let demoNew = ProcessInfo.processInfo.arguments.contains("-demoNew")
     private let demoEnd = ProcessInfo.processInfo.arguments.contains("-demoEnd")
+    private let demoMissing = ProcessInfo.processInfo.arguments.contains("-demoMissing")
     @Environment(\.scenePhase) private var phase
 
     init() {
@@ -28,12 +29,29 @@ struct TobanApp: App {
                     .navigationDestination(for: Row.self) { SessionView(row: $0, startEnding: demoEnd) }
             }
             .endFailureAlert(store)
+            .onOpenURL { url in
+                if let link = SessionLink(url) { open(link) }
+            }
+            .task {
+                if demoMissing { open(SessionLink(name: "toban-claude-000000")) }
+            }
+            .onChange(of: path) { _, next in
+                if !next.isEmpty { store.dismissLink() }
+            }
             .environmentObject(store)
             .preferredColorScheme(.dark)
             .tint(Color(red: 0.56, green: 0.65, blue: 1))
             .onChange(of: phase) { _, next in
                 if next == .background { store.disconnect() }
             }
+        }
+    }
+
+    /// 一覧へ戻してから探す。見つからなければ、一覧にその旨が出る
+    private func open(_ link: SessionLink) {
+        path = []
+        Task {
+            if let row = await store.open(link) { path = [row] }
         }
     }
 }
