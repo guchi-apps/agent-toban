@@ -40,7 +40,8 @@
   const HISTORY_LINES = 500;
   // 会話表示で読む記録の長さ。画像などの長い base64 を落としてから末尾を取る
   const SCAN_BYTES = 4 * 1024 * 1024;
-  const SLIM = "LC_ALL=C sed 's/[A-Za-z0-9+\\/]\\{2000,\\}=*//g'";
+  // 繰り返し回数は 255 まで（macOS の sed はそれを超えると失敗して、出力が空になる）
+  const SLIM = "LC_ALL=C sed 's/[A-Za-z0-9+\\/]\\{255,\\}=*//g'";
   const tailSlim = (filter = '') => `tail -c ${SCAN_BYTES} "$f" ${filter}| ${SLIM} | tail -c ${spec.TRANSCRIPT_BYTES}`;
 
   // そのペインで動いている Codex（codex）か Gemini（agy）を探す。Claude Code から呼ばれたものは数えないよう、
