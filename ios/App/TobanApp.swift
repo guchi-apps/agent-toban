@@ -65,6 +65,14 @@ struct DemoRunner: Runner {
         status: "waiting", statusText: "確認待ち", todo: true
     ))
 
+    private static let transcript = #"""
+    {"type":"user","uuid":"u1","message":{"content":"予約一覧が古い順に並ぶので、新しい順に直して"}}
+    {"type":"assistant","uuid":"a1","message":{"content":[{"type":"text","text":"並び順を決めている箇所を直して、テストで確かめます。\n\n- `sortBookings` の比較を逆にする\n- 同じ日は受け付けた順のままにする"}]}}
+    {"type":"assistant","uuid":"a2","message":{"content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"src/lib/sort.ts"}}]}}
+    {"type":"user","uuid":"u2","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"保存しました"}]}}
+    {"type":"assistant","uuid":"a3","message":{"content":[{"type":"text","text":"並び替えの処理を修正しました。テストを実行します。"},{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"pnpm test src/lib/sort.test.ts"}}]}}
+    """#
+
     func run(_ script: String, on host: SSHHost) async throws -> CommandResult {
         let screen = """
         ● 並び替えの処理を修正しました。テストを実行します。
@@ -100,7 +108,10 @@ struct DemoRunner: Runner {
         // 区切りの印は手順の中から拾う
         if let range = script.range(of: #"@@[0-9A-F-]{36}H"#, options: .regularExpression) {
             let nonce = script[range].dropFirst(2).dropLast()
-            return CommandResult(stdout: "\(screen)\n\n@@\(nonce)H\n\(screen)\n\n@@\(nonce)L\n", stderr: "", status: 0)
+            // 会話表示で読むときは、記録も返す
+            let talk = script.contains("@@\(nonce)C") ? "\n@@\(nonce)C\nclaude\n" : ""
+            let log = talk.isEmpty ? "" : Self.transcript
+            return CommandResult(stdout: "\(screen)\n\n@@\(nonce)H\n\(screen)\n\n@@\(nonce)L\n\(log)\(talk)", stderr: "", status: 0)
         }
         return CommandResult(stdout: "", stderr: "", status: 0)
     }

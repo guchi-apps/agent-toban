@@ -38,6 +38,17 @@ final class TobanTests: XCTestCase {
         XCTAssertFalse(screen.confirm.isEmpty)
     }
 
+    func testChatIsBuiltFromTranscript() async throws {
+        let (store, row) = try await demoRow()
+        let terminal = try await store.screen(row)
+        XCTAssertNil(terminal.chat)
+        let screen = try await store.screen(row, chat: true)
+        let items = try XCTUnwrap(screen.chat?.items)
+        XCTAssertEqual(items.map(\.kind), ["user", "text", "tool", "text", "tool"])
+        XCTAssertEqual(items.last?.state, "running")
+        XCTAssertEqual(screen.options.map(\.label), ["1. Yes", "2. No"])
+    }
+
     func testTextNeedsConfirmWhileWaiting() async throws {
         let (store, row) = try await demoRow()
         let result = try await store.send("続けて", to: row)

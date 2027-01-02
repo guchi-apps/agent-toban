@@ -270,11 +270,11 @@ final class Store: ObservableObject {
 
     /* 画面と入力 */
 
-    func screen(_ row: Row) async throws -> Screen {
+    func screen(_ row: Row, chat: Bool = false) async throws -> Screen {
         // 開いている間に状態や IssueDeck の待ちが変わるので、一覧の最新を使う
         let session = lists[row.host.id]?.sessions.first { $0.name == row.session.name } ?? row.session
         let nonce = UUID().uuidString
-        let output = try await runner.run(try SharedScripts.shared.screenScript(session, nonce: nonce), on: row.host)
+        let output = try await runner.run(try SharedScripts.shared.screenScript(session, nonce: nonce, chat: chat), on: row.host)
         return try SharedScripts.shared.parseScreen(output.stdout, nonce: nonce, session: session)
     }
 
