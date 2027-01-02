@@ -694,6 +694,16 @@ test('iPhone版の会話表示: 手順は sh として正しく、端末表示�
   assert.equal(mobile.parseScreen(screenOut('> '), 'N', phoneSession()).chat, null);
 });
 
+test('iPhone版の会話表示: 長い英数字の並びは印を残して省き、記録の行を壊さない', { skip: process.platform === 'win32' }, () => {
+  const slim = mobile.screenScript({ name: 's', path: '~' }, 'N', { chat: true }).match(/LC_ALL=C sed (?:-e '[^']*' ?)+/)[0];
+  const run = (input) => execFileSync('sh', ['-c', slim], { input, encoding: 'utf8' });
+  const long = 'A'.repeat(300), mark = '（長いデータを省略）';
+  const commands = [`echo ${long}== > a`, `cat <<E\n${long}\nE`, `a\t${'B'.repeat(254)}`, `\u001b${'C'.repeat(251)}`, `C:\\n${long}`, `${long}"q"`];
+  const expected = [`echo ${mark} > a`, `cat <<E\n${mark}\nE`, `a\t${mark}`, `\u001b${mark}`, `C:\\n${mark}`, `${mark}"q"`];
+  commands.forEach((command, i) => assert.equal(JSON.parse(run(JSON.stringify({ command }))).command, expected[i]));
+  assert.equal(run('A'.repeat(254)), 'A'.repeat(254));
+});
+
 // Windows 用の node-pty を、本体（WindowsPtyAgent）だけ偽物にして動かす
 // 自動修正のランナー（.github/workflows/claude-*.yml）は依存を入れないので、node-pty が無ければ飛ばす
 let noPty = false;

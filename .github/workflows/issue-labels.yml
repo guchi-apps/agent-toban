@@ -35,6 +35,3 @@ jobs:
       issues: write
       pull-requests: write
       contents: write
-    # 進捗をissue-deckの報告API（POST /api/progress）へ送るための共有シークレット。
-    # organization secretとして解決される。secrets: inherit ではなく個別に渡し、
-    # 呼ばれる側へ渡る秘密を最小限に保つ。未設定でも報告ステップがスキップされるだけ。
