@@ -21,7 +21,7 @@ on:
 
 jobs:
   review:
-    uses: guchi-apps/issue-deck/.github/workflows/reusable-claude-review-develop.yml@workflows/v64
+    uses: guchi-apps/issue-deck/.github/workflows/reusable-claude-review-develop.yml@workflows/v65
     with:
       # 触れたら必ず Claude レビューを通す（デスクトップアプリの安全・配布に関わる箇所）
       risk-paths: |
@@ -33,7 +33,7 @@ jobs:
         ^src/index\.html$ :: CSP・contextIsolation など画面の安全設定の変更 (src/index.html)
         ^src/updater\.js$ :: 自動更新の変更 (src/updater.js)
         ^installer/ :: インストーラ（旧版の片付け等）の変更 (installer/**)
-      prompts-ref: workflows/v64
+      prompts-ref: workflows/v65
       review-file-threshold: "5"
       review-line-threshold: "200"
     secrets: inherit
