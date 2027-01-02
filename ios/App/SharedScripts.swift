@@ -29,6 +29,30 @@ struct Choice: Codable, Hashable {
     var label: String
 }
 
+/// 返答の文章の1塊（chat.js の blocks と同じ形）
+struct ChatBlock: Codable, Equatable {
+    var type: String
+    var text: String
+    var marker: String
+    var depth: Int
+}
+
+/// 会話表示の1件。kind は user / text / tool。state は tool だけ（running / done / failed）
+struct ChatItem: Codable, Equatable, Identifiable {
+    var id: String
+    var kind: String
+    var title: String
+    var state: String
+    var output: String
+    var blocks: [ChatBlock]
+}
+
+/// 記録から組み立てた会話。読めなければ items は空で、plain に整えた端末の文字が入る
+struct Chat: Codable, Equatable {
+    var items: [ChatItem]
+    var plain: String
+}
+
 /// エージェントの画面（mobile.js の parseScreen と同じ形）
 struct Screen: Codable, Equatable {
     var history: String
@@ -40,6 +64,8 @@ struct Screen: Codable, Equatable {
     var note: String
     var detailTitle: String
     var detail: String
+    /// 会話表示で読んだときだけ入る
+    var chat: Chat?
 }
 
 struct ModelChoice: Codable, Hashable {
@@ -89,7 +115,7 @@ final class SharedScripts {
     private init() {
         // src/ は node の形（require / module.exports）なので、その分だけ用意する
         context.evaluateScript("var __mods = {}; function require(name) { return __mods[name.split('/').pop()]; }")
-        for name in ["classify", "agents", "spec", "mobile"] {
+        for name in ["classify", "agents", "spec", "chat", "mobile"] {
             guard let url = Bundle.main.url(forResource: name, withExtension: "js"),
                   let source = try? String(contentsOf: url, encoding: .utf8) else {
                 fatalError("\(name).js がアプリに入っていません。")
@@ -131,7 +157,9 @@ final class SharedScripts {
 
     func listScript() throws -> String { try string("listScript", []) }
     func parseList(_ output: String) throws -> [Session] { try decode([Session].self, "parseList", [output]) }
-    func screenScript(_ session: Session, nonce: String) throws -> String { try string("screenScript", [try object(session), nonce]) }
+    func screenScript(_ session: Session, nonce: String, chat: Bool = false) throws -> String {
+        try string("screenScript", [try object(session), nonce, ["chat": chat]])
+    }
     func parseScreen(_ output: String, nonce: String, session: Session) throws -> Screen {
         try decode(Screen.self, "parseScreen", [output, nonce, try object(session)])
     }

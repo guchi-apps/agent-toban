@@ -162,23 +162,35 @@ struct SessionView: View {
     @State private var text = ""
     @State private var sending = false
     @State private var confirmSend = false
+    /// 端末 / 会話。選んだ方は次に開いたときも使う
+    @AppStorage("sessionView") private var mode = "terminal"
+    /// 出力を開いているコマンド
+    @State private var expanded: Set<String> = []
+
+    private var chat: Bool { mode == "chat" }
 
     private var ending: Bool { store.ending.contains(row.id) }
 
     var body: some View {
         VStack(spacing: 0) {
+            Picker("表示", selection: $mode) {
+                Text("端末").tag("terminal")
+                Text("会話").tag("chat")
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
             ScrollViewReader { proxy in
                 ScrollView {
-                    Text(screen?.history ?? (error == nil ? "読み込んでいます…" : ""))
-                        .font(.system(.footnote, design: .monospaced))
-                        .textSelection(.enabled)
+                    content
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
                     Color.clear.frame(height: 1).id("end")
                 }
                 .defaultScrollAnchor(.bottom)
-                .onChange(of: screen?.history) { old, _ in
-                    if old == nil { proxy.scrollTo("end", anchor: .bottom) }
+                // 最初に読めたときと、表示を切り替えて中身が入ったときは末尾へ
+                .onChange(of: shown) { old, new in
+                    if new && !old { proxy.scrollTo("end", anchor: .bottom) }
                 }
             }
             if let error { banner(error, .red) }
@@ -218,7 +230,7 @@ struct SessionView: View {
         .onAppear {
             if startEnding { endTarget = row }
         }
-        .task(id: phase == .active) {
+        .task(id: "\(phase == .active):\(chat)") {
             guard phase == .active else { return }
             while !Task.isCancelled {
                 await load()
@@ -231,6 +243,33 @@ struct SessionView: View {
         } message: {
             Text("文章を送ると、最後の Enter で選択肢が決まることがあります。")
         }
+    }
+
+    /// 選んでいる表示の中身がそろっているか
+    private var shown: Bool { chat ? screen?.chat != nil : screen != nil }
+
+    @ViewBuilder
+    private var content: some View {
+        let loading = error == nil ? "読み込んでいます…" : ""
+        if !chat {
+            terminal(screen?.history ?? loading)
+        } else if let talk = screen?.chat {
+            if talk.items.isEmpty {
+                // 記録を読めないときは、端末の文字を整えて出す
+                Text(talk.plain).font(.subheadline).textSelection(.enabled)
+            } else {
+                ChatView(items: talk.items, expanded: $expanded)
+            }
+        } else {
+            // 切り替えた直後は、読み直すまで空にしない
+            terminal(screen?.history ?? loading)
+        }
+    }
+
+    private func terminal(_ text: String) -> some View {
+        Text(text)
+            .font(.system(.footnote, design: .monospaced))
+            .textSelection(.enabled)
     }
 
     private func banner(_ message: String, _ color: Color) -> some View {
@@ -332,7 +371,11 @@ struct SessionView: View {
 
     private func load() async {
         do {
-            screen = try await store.screen(row)
+            let asked = chat
+            let next = try await store.screen(row, chat: asked)
+            // 読んでいる間に表示を切り替えたら、切り替え後の読み込みに任せる
+            guard asked == chat else { return }
+            screen = next
             error = nil
         } catch is CancellationError {
         } catch {
@@ -377,6 +420,113 @@ struct SessionView: View {
             // 送信中のうちに出すと、すぐ「このまま送る」を押したときに送られない
             if ask { confirmSend = true }
         }
+    }
+}
+
+/* 会話表示 */
+
+private struct ChatView: View {
+    let items: [ChatItem]
+    @Binding var expanded: Set<String>
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(items) { item in
+                switch item.kind {
+                case "user":
+                    Text(item.blocks.first?.text ?? "")
+                        .font(.subheadline)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.leading, 32)
+                case "tool":
+                    tool(item)
+                default:
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(item.blocks.enumerated()), id: \.offset) { _, block in
+                            paragraph(block)
+                        }
+                    }
+                    .textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func paragraph(_ block: ChatBlock) -> some View {
+        switch block.type {
+        case "code":
+            code(block.text)
+        case "h":
+            Text(inline(block.text)).font(.headline)
+        case "li":
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(block.marker).foregroundStyle(.secondary)
+                Text(inline(block.text))
+            }
+            .font(.subheadline)
+            .padding(.leading, CGFloat(block.depth) * 16)
+        default:
+            Text(inline(block.text)).font(.subheadline)
+        }
+    }
+
+    /// 太字・コード・リンクだけを解釈する。読めなければそのまま出す
+    private func inline(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    }
+
+    private func code(_ text: String) -> some View {
+        ScrollView(.horizontal) {
+            Text(text)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+                .padding(8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    /// コマンドは1行にまとめ、タップで出力を開く
+    private func tool(_ item: ChatItem) -> some View {
+        let open = expanded.contains(item.id)
+        return VStack(alignment: .leading, spacing: 4) {
+            Button {
+                if open { expanded.remove(item.id) } else { expanded.insert(item.id) }
+            } label: {
+                HStack(spacing: 8) {
+                    mark(item.state)
+                    Text(item.title)
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(open ? nil : 1)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            if open {
+                code(item.output.isEmpty ? (item.state == "running" ? "まだ出力はありません" : "出力はありません") : item.output)
+            }
+        }
+    }
+
+    private func mark(_ state: String) -> some View {
+        let (icon, color, label): (String, Color, String) = switch state {
+        case "running": ("circle.dotted", .green, "実行中")
+        case "failed": ("xmark.circle.fill", .red, "失敗")
+        default: ("checkmark.circle", .secondary, "完了")
+        }
+        return Image(systemName: icon).font(.caption).foregroundStyle(color).accessibilityLabel(label)
     }
 }
 

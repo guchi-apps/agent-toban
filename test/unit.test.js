@@ -566,7 +566,7 @@ test('iPhone版は require の無い環境でも src/ と一緒に読み込め�
   const vm = require('node:vm');
   const context = vm.createContext({});
   vm.runInContext("var __mods = {}; function require(name) { return __mods[name.split('/').pop()]; }", context);
-  for (const [name, file] of [['classify', 'src/classify.js'], ['agents', 'src/agents.js'], ['spec', 'src/spec.js'], ['mobile', 'ios/App/mobile.js']]) {
+  for (const [name, file] of [['classify', 'src/classify.js'], ['agents', 'src/agents.js'], ['spec', 'src/spec.js'], ['chat', 'ios/App/chat.js'], ['mobile', 'ios/App/mobile.js']]) {
     const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
     vm.runInContext(`(function () { var module = { exports: {} }, exports = module.exports;\n${source}\n;__mods['${name}'] = module.exports; })();`, context);
   }
@@ -632,6 +632,66 @@ test('iPhone 版: 始められない入力は断る', () => {
   for (const bad of [{ name: '../x' }, { mode: 'repo', repo: 'blog' }, { mode: 'dir', dir: 'apps' }, { agent: 'shell' }, { agent: 'deepseek', mode: 'dir', dir: '~/' }, { model: 'a;b' }]) {
     assert.throws(() => mobile.startPlan(startForm(bad)), Error, JSON.stringify(bad));
   }
+});
+
+const chat = require('../ios/App/chat');
+const jsonl = (...list) => list.map((o) => JSON.stringify(o)).join('\n');
+const shape = (items) => items.map((i) => [i.kind, i.state, i.title || i.blocks[0].text]);
+
+test('iPhone版の会話表示: Claude の記録から、指示・返答・コマンドを組み立てる', () => {
+  const say = (type, content, more) => ({ type, message: { content }, ...more });
+  const use = (id, command) => say('assistant', [{ type: 'thinking', thinking: '考え中' }, { type: 'tool_use', id, name: 'Bash', input: { command } }]);
+  const done = (id, content, is_error) => say('user', [{ type: 'tool_result', tool_use_id: id, content, is_error }]);
+  const log = `壊れた行\n${jsonl(say('user', '直して'), say('user', '<command-name>/clear</command-name>'), say('assistant', [{ type: 'text', text: '直します' }], { isSidechain: true }),
+    say('assistant', [{ type: 'text', text: '確かめます' }]), use('a', 'npm test\nnpm run build'), done('a', [{ type: 'text', text: 'だめ' }], true),
+    use('b', 'sleep 9'), say('user', [{ type: 'text', text: '[Request interrupted by user]' }]), use('c', 'ls'), done('c', 'a.js'), use('d', 'make'))}`;
+  const items = chat.build('claude', log, '').items;
+  assert.deepEqual(shape(items), [['user', '', '直して'], ['text', '', '確かめます'], ['tool', 'failed', 'npm test ⏎ npm run build'], ['tool', 'failed', 'sleep 9'], ['tool', 'done', 'ls'], ['tool', 'running', 'make']]);
+  assert.equal(items[4].output, 'a.js');
+});
+
+test('iPhone版の会話表示: Codex と Gemini の記録を組み立てる', () => {
+  const done = (item) => ({ type: 'event_msg', payload: { type: 'item_completed', item } });
+  const codex = jsonl(done({ type: 'UserMessage', id: 'u', content: [{ type: 'text', text: '直して' }] }), done({ type: 'Reasoning', id: 'r' }),
+    done({ type: 'AgentMessage', id: 'm', content: [{ type: 'Text', text: '直します' }] }),
+    done({ type: 'CommandExecution', id: 'e', command: ['/bin/bash', '-lc', 'npm test'], status: 'completed', exit_code: 1, aggregated_output: 'だめ' }),
+    { type: 'response_item', payload: { type: 'custom_tool_call', call_id: 'c1', name: 'exec', input: 'await tools.exec_command({cmd:"npm run build"})' } });
+  assert.deepEqual(shape(chat.build(`codex\n${codex}`, '', '').items), [['user', '', '直して'], ['text', '', '直します'], ['tool', 'failed', 'npm test'], ['tool', 'running', 'npm run build']]);
+
+  const run = (command) => ({ name: 'run_command', args: { CommandLine: JSON.stringify(command) } });
+  const gemini = jsonl({ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n直して\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', content: '直します', thinking: '考え中', tool_calls: [run('npm test'), run('sleep 9')] },
+    { step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: 'Created At: x\nCompleted At: y\nok' },
+    { step_index: 3, source: 'MODEL', type: 'GENERIC', status: 'RUNNING', content: '' });
+  const items = chat.build(`gemini\n${gemini}`, '', '').items;
+  assert.deepEqual(shape(items), [['user', '', '直して'], ['text', '', '直します'], ['tool', 'done', 'npm test'], ['tool', 'running', 'sleep 9']]);
+  assert.equal(items[2].output, 'ok');
+});
+
+test('iPhone版の会話表示: 返答は、段落・見出し・箇条書き・コードに分ける', () => {
+  assert.deepEqual(chat.blocks('## まとめ\n本文\n続き\n\n- 一つ目\n2. 二つ目\n```\n- そのまま\n```\n| a | b |\n|---|---|').map((b) => [b.type, b.marker, b.text]),
+    [['h', '', 'まとめ'], ['p', '', '本文\n続き'], ['li', '•', '一つ目'], ['li', '2.', '二つ目'], ['code', '', '- そのまま'], ['code', '', '| a | b |']]);
+});
+
+test('iPhone版の会話表示: 記録が無ければ、区切り線と案内を除いて折り返しをつないだ端末の文字を出す', () => {
+  const screen = `● これは端末の幅で折り返された長い返答の一行目で、このまま次の行へ\n  続きます。\n✻ Worked for 12s\n${'─'.repeat(60)}\n> \n${'─'.repeat(40)} blog #5 ─\n  ? for shortcuts`;
+  const { items, plain } = chat.build('', '', screen);
+  assert.deepEqual(items, []);
+  assert.equal(plain, '● これは端末の幅で折り返された長い返答の一行目で、このまま次の行へ続きます。');
+  // 記録はあっても中身が読めなければ、同じように端末の文字を出す
+  assert.equal(chat.build('codex\n{', '', 'ok').plain, 'ok');
+});
+
+test('iPhone版の会話表示: 手順は sh として正しく、端末表示では記録の種類を調べない', () => {
+  const session = { name: 'toban-codex-1a2b3c', path: '~/a', issue: { repo: 'example/blog', number: 5 } };
+  const plain = mobile.screenScript(session, 'N');
+  const talk = mobile.screenScript(session, 'N', { chat: true });
+  assert.doesNotMatch(plain, /toban_agent|@@NC/);
+  assert.match(talk, /@@NC/);
+  if (process.platform !== 'win32') for (const script of [plain, talk]) execFileSync('sh', ['-n'], { input: script });
+  const out = mobile.parseScreen(`${screenOut('> ')}\n@@NC\ngemini\n${JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: '直して' })}`, 'N', phoneSession());
+  assert.equal(out.chat.items.length, 1);
+  assert.equal(mobile.parseScreen(screenOut('> '), 'N', phoneSession()).chat, null);
 });
 
 // Windows 用の node-pty を、本体（WindowsPtyAgent）だけ偽物にして動かす
