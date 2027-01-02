@@ -192,6 +192,7 @@ struct SessionView: View {
                 .onChange(of: shown) { old, new in
                     if new && !old { proxy.scrollTo("end", anchor: .bottom) }
                 }
+                .onChange(of: mode) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
             }
             if let error { banner(error, .red) }
             if let notice { banner(notice, .secondary) }
