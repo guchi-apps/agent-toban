@@ -34,7 +34,7 @@ on:
 
 jobs:
   review-fix:
-    uses: guchi-apps/issue-deck/.github/workflows/reusable-claude-review-fix.yml@workflows/v64
+    uses: guchi-apps/issue-deck/.github/workflows/reusable-claude-review-fix.yml@workflows/v65
     with:
       # 素のJavaScript（Electron）。Nodeは要るが、単体テストは node --test のみで
       # node_modules を要さないため依存はインストールしない（electron・node-pty・
@@ -50,7 +50,7 @@ jobs:
       issue-number: ${{ inputs.issue_number }}
       # 上の uses: と同じタグを指定する。片方だけ上げると新しいワークフローで
       # 古いプロンプトが使われる。
-      prompts-ref: workflows/v64
+      prompts-ref: workflows/v65
     secrets: inherit
     permissions:
       contents: write

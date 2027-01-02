@@ -27,7 +27,7 @@ on:
 
 jobs:
   labels:
-    uses: guchi-apps/issue-deck/.github/workflows/reusable-issue-labels.yml@workflows/v64
+    uses: guchi-apps/issue-deck/.github/workflows/reusable-issue-labels.yml@workflows/v65
     # 呼ばれる側の権限はcallerの付与範囲を超えられない。cleanup-on-closeジョブが
     # contents: write を要求するため、あわせてここで付与する。
     permissions:
@@ -38,5 +38,3 @@ jobs:
     # 進捗をissue-deckの報告API（POST /api/progress）へ送るための共有シークレット。
     # organization secretとして解決される。secrets: inherit ではなく個別に渡し、
     # 呼ばれる側へ渡る秘密を最小限に保つ。未設定でも報告ステップがスキップされるだけ。
-    secrets:
-      PROGRESS_REPORT_SECRET: ${{ secrets.PROGRESS_REPORT_SECRET }}
