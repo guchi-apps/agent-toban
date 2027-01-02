@@ -5,6 +5,7 @@
   const spec = require('../../src/spec');
   const { AGENTS } = require('../../src/agents');
   const { classify, choices, confirmText, turnState, sessionRepo, modelLabel, originOf } = require('../../src/classify');
+  const chat = require('./chat');
 
   const STATUS = { waiting: '確認待ち', busy: '作業中', ask: '指示待ち', idle: '待機中', failed: '失敗' };
   const PATHS = 'PATH=$PATH:/opt/homebrew/bin:/usr/local/bin';
@@ -37,27 +38,78 @@
 
   /* ---------- 画面 ---------- */
   const HISTORY_LINES = 500;
-  // 画面（いま見えている分と履歴）と、会話ログの末尾を1回で読む。nonce は区切りが画面の文字と重ならないようにする印
-  function screenScript({ name, path, issue }, nonce) {
+  // 会話表示で読む記録の長さ。画像などの長い base64 を落としてから末尾を取る
+  const SCAN_BYTES = 4 * 1024 * 1024;
+  const SLIM = "LC_ALL=C sed 's/[A-Za-z0-9+\\/]\\{2000,\\}=*//g'";
+  const tailSlim = (filter = '') => `tail -c ${SCAN_BYTES} "$f" ${filter}| ${SLIM} | tail -c ${spec.TRANSCRIPT_BYTES}`;
+
+  // そのペインで動いている Codex（codex）か Gemini（agy）を探す。Claude Code から呼ばれたものは数えないよう、
+  // 根に近いものから見て、先に claude があれば何も返さない。引数はペインの最初のプロセス
+  const FIND_AGENT = `toban_agent() {
+ps -A -o pid=,ppid=,comm= | awk -v r="$1" '{ p[$1] = $2; n = $3; sub(/.*\\//, "", n); c[$1] = n }
+END { for (i in c) { if (c[i] != "claude" && c[i] != "codex" && c[i] != "agy") continue
+j = i; for (d = 0; j > 1 && d < 32; d++) { if (j == r) { if (best == "" || d < min) { best = i; min = d } break } j = p[j] } }
+if (best != "" && c[best] != "claude") print c[best], best }'
+}`;
+
+  // Codex は画面側のプロセスが記録を開いていないので、作業フォルダと開始時刻で探す。
+  // 同じフォルダで Codex が2つ以上動いていると取り違えるので、そのときは読まない
+  function codexScript(t) {
+    return `w=$(tmux -u display-message -p -t ${t} '#{pane_current_path}' </dev/null)
+since=$(tmux -u display-message -p -t ${t} '#{session_created}' </dev/null)
+n=$(tmux -u list-panes -a -F '#{pane_pid} #{pane_current_path}' </dev/null | while read -r q d; do [ "$d" = "$w" ] && case $(toban_agent "$q") in (codex*) echo x ;; esac; done | grep -c x)
+[ "$n" = 1 ] && f=$(ls -t "\${CODEX_HOME:-$HOME/.codex}"/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -n 40 | while IFS= read -r x; do
+m=$(stat -c %Y "$x" 2>/dev/null || stat -f %m "$x" 2>/dev/null); [ "\${m:-0}" -ge "\${since:-0}" ] || break
+h=$(head -n 1 "$x" | head -c 4000)
+case $h in (*'"originator":"codex_exec"'*|*'"subagent"'*) continue ;; esac
+case $h in (*"\\"cwd\\":\\"$w\\""*) printf %s "$x"; break ;; esac
+done)`;
+  }
+
+  // agy は会話ごとの印のファイルを開いたままにするので、プロセスから会話が分かる。複数あれば最初に作られたもの
+  const GEMINI_SCRIPT = `a="$HOME/.gemini/antigravity-cli"
+l=$({ ls -l /proc/"$pid"/fd 2>/dev/null || lsof -p "$pid" 2>/dev/null; } | sed -n 's#.*/presence/\\([0-9a-f-]\\{36\\}\\)\\.lock$#\\1#p' | while IFS= read -r i; do printf '%s\\n' "$a/presence/$i.lock"; done)
+[ -n "$l" ] && i=$(printf '%s\\n' "$l" | tr '\\n' '\\0' | xargs -0 ls -tr 2>/dev/null | head -n 1) && i=\${i##*/} && f="$a/brain/\${i%.lock}/.system_generated/logs/transcript.jsonl"`;
+
+  // 画面（いま見えている分と履歴）と、会話ログの末尾を1回で読む。nonce は区切りが画面の文字と重ならないようにする印。
+  // chat なら、会話表示に使う記録の種類（と、Claude 以外はその中身）も読む
+  function screenScript({ name, path, issue }, nonce, { chat: talk = false } = {}) {
     const t = target(name), mark = (k) => `printf '\\n%s\\n' '@@${nonce}${k}'`;
     const byDir = issue && path && !/[\x00-\x1f]/.test(path)
-      ? `[ -n "$f" ] || f=$(ls -t "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/"$(printf '%s' ${sq(path)} | sed 's/[^A-Za-z0-9]/-/g')"/*.jsonl 2>/dev/null | head -n 1)\n` : '';
+      ? `[ -n "$f" ] || [ -n "$kind" ] || f=$(ls -t "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/"$(printf '%s' ${sq(path)} | sed 's/[^A-Za-z0-9]/-/g')"/*.jsonl 2>/dev/null | head -n 1)\n` : '';
+    const detect = talk ? `${FIND_AGENT}
+set -- $(toban_agent "$(tmux -u display-message -p -t ${t} '#{pane_pid}' </dev/null)")
+kind=$1 pid=$2
+` : 'kind=\n';
+    const other = talk ? `${mark('C')}
+case $kind in
+codex)
+${codexScript(t)}
+echo codex
+[ -n "$f" ] && ${tailSlim(`| LC_ALL=C grep -a -E '"type":"(item_completed|custom_tool_call|custom_tool_call_output|function_call|function_call_output|turn_aborted|task_complete)"' `)} ;;
+agy)
+${GEMINI_SCRIPT}
+echo gemini
+[ -f "$f" ] && ${tailSlim()} ;;
+*) [ -n "$f" ] && echo claude ;;
+esac
+` : '';
     return `${PATHS}
 ${NEED_TMUX}
 tmux -u capture-pane -p -J -t ${t} </dev/null || exit 1
 ${mark('H')}
 tmux -u capture-pane -p -J -S -${HISTORY_LINES} -t ${t} </dev/null
 ${mark('L')}
-f=
-for c in "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME/.claude-deepseek"; do
+${detect}f=
+[ -n "$kind" ] || for c in "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME/.claude-deepseek"; do
 r=$(ls -t "$c"/sessions/*.json 2>/dev/null | while IFS= read -r x; do grep -qF -- ${sq(`"tmux":"${name}:`)} "$x" && { printf %s "$x"; break; }; done)
 [ -n "$r" ] || continue
 i=$(sed -n 's/.*"sessionId":"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$r")
 [ -n "$i" ] && f=$(ls -t "$c"/projects/*/"$i".jsonl 2>/dev/null | head -n 1)
 [ -n "$f" ] && break
 done
-${byDir}[ -n "$f" ] && tail -c ${spec.TRANSCRIPT_BYTES} "$f"
-exit 0
+${byDir}[ -n "$f" ] && ${talk ? tailSlim() : `tail -c ${spec.TRANSCRIPT_BYTES} "$f"`}
+${other}exit 0
 `;
   }
 
@@ -76,7 +128,9 @@ exit 0
   // session は parseList の1件
   function parseScreen(out, nonce, session) {
     const [visible, rest = ''] = String(out).split(`\n@@${nonce}H\n`);
-    const [history = '', log = ''] = rest.split(`\n@@${nonce}L\n`);
+    const [history = '', tailed = ''] = rest.split(`\n@@${nonce}L\n`);
+    // 会話表示で読んだときだけ、記録の区切りがある
+    const [log, section] = tailed.split(`\n@@${nonce}C\n`);
     // Windows 版の tailText と同じく、見えている画面の空でない行を末尾から40行
     const tail = trimLines(visible).filter((l) => l.trim()).slice(-40).join('\n');
     const info = spec.pendingFromTranscript(log);
@@ -99,6 +153,7 @@ exit 0
     const lines = trimLines(history);
     while (lines.length && !lines.at(-1)) lines.pop();
     return {
+      chat: section === undefined ? null : chat.build(section, log, lines.join('\n')),
       history: lines.join('\n'), status, statusText: STATUS[status],
       question: found?.question || '', options: (found?.options || []).map(({ key, label }) => ({ key, label: /^\d+$/.test(key) ? `${key}. ${label}` : label })),
       // 押す前に画面が変わっていないかを比べる。画面に確認が無ければ空

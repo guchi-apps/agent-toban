@@ -26,8 +26,10 @@ targets:
     platform: iOS
     sources:
       - path: App
-        excludes: ["mobile.js", "Info.plist"]
+        excludes: ["mobile.js", "chat.js", "Info.plist"]
       - path: App/mobile.js
+        buildPhase: resources
+      - path: App/chat.js
         buildPhase: resources
       # 一覧の読み取りと状態の判定は Windows 版と同じものを使う
       - path: ../src/spec.js
